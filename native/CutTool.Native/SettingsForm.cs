@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
 
 namespace CutTool.Native
@@ -14,13 +15,17 @@ namespace CutTool.Native
         private readonly ComboBox languageBox;
         private readonly CheckBox autoLaunchBox;
         private readonly CheckBox trayBox;
+        private readonly float scale;
 
         internal AppSettings ResultSettings { get; private set; }
 
         internal SettingsForm(AppSettings current)
         {
+            // The process is per-monitor DPI aware, so fonts follow the display
+            // scale but WinForms leaves pixel sizes alone; scale them here.
+            using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero)) scale = screen.DpiX / 96F;
             Text = "CutTool 设置";
-            ClientSize = new Size(500, 500);
+            ClientSize = new Size(Scaled(500), Scaled(500));
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -31,18 +36,16 @@ namespace CutTool.Native
             var root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Padding(18, 14, 18, 14),
+                Padding = new Padding(Scaled(18), Scaled(14), Scaled(18), Scaled(14)),
                 ColumnCount = 1,
                 RowCount = 4
             };
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            for (int row = 0; row < root.RowCount; row++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(root);
 
             var capture = CreateSection("截图");
-            hotkeyBox = new TextBox { ReadOnly = true, Text = current.Hotkey, Width = 190 };
+            hotkeyBox = new TextBox { ReadOnly = true, Text = current.Hotkey, Width = Scaled(190) };
             hotkeyBox.Enter += delegate { hotkeyBox.Text = "按下组合键..."; };
             hotkeyBox.Leave += delegate
             {
@@ -51,7 +54,7 @@ namespace CutTool.Native
             hotkeyBox.KeyDown += RecordHotKey;
             AddRow(capture, "截图快捷键", hotkeyBox);
 
-            directoryBox = new TextBox { ReadOnly = true, Text = current.SaveDirectory, Width = 150 };
+            directoryBox = new TextBox { ReadOnly = true, Text = current.SaveDirectory, Width = Scaled(220) };
             var directoryPanel = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight };
             directoryPanel.Controls.Add(directoryBox);
             var browse = new Button { Text = "浏览", AutoSize = true };
@@ -59,7 +62,7 @@ namespace CutTool.Native
             directoryPanel.Controls.Add(browse);
             AddRow(capture, "默认保存目录", directoryPanel);
 
-            formatBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110 };
+            formatBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Scaled(110) };
             formatBox.Items.AddRange(new object[] { "PNG", "JPG" });
             formatBox.SelectedIndex = string.Equals(current.ImageFormat, "jpg", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             AddRow(capture, "截图格式", formatBox);
@@ -70,7 +73,7 @@ namespace CutTool.Native
             AddRow(text, "截图后自动复制", autoCopyBox);
             translateWindowBox = new CheckBox { Checked = current.ShowTranslateWindow, AutoSize = true };
             AddRow(text, "启用文字结果窗口", translateWindowBox);
-            languageBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+            languageBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Scaled(150) };
             languageBox.Items.AddRange(new object[] { "英语 -> 中文", "自动 -> 中文", "中文 -> 英语" });
             string pair = current.TranslateFrom + "|" + current.TranslateTo;
             languageBox.SelectedIndex = pair == "auto|zh-CN" ? 1 : pair == "zh-CN|en" ? 2 : 0;
@@ -90,16 +93,27 @@ namespace CutTool.Native
                 AutoSize = true,
                 FlowDirection = FlowDirection.RightToLeft,
                 WrapContents = false,
-                Padding = new Padding(0, 12, 0, 0)
+                Padding = new Padding(0, Scaled(12), 0, 0)
             };
-            var save = new Button { Text = "保存", Width = 84, Height = 32 };
+            var save = new Button { Text = "保存", Width = Scaled(84), Height = Scaled(32) };
             save.Click += SaveSettings;
-            var cancel = new Button { Text = "取消", Width = 84, Height = 32, DialogResult = DialogResult.Cancel };
+            var cancel = new Button { Text = "取消", Width = Scaled(84), Height = Scaled(32), DialogResult = DialogResult.Cancel };
             footer.Controls.Add(save);
             footer.Controls.Add(cancel);
             root.Controls.Add(footer);
             AcceptButton = save;
             CancelButton = cancel;
+            // Start on the save button: focusing the hotkey box would switch it
+            // to recording mode, where Enter cannot save the dialog.
+            ActiveControl = save;
+
+            // Fit the height to the content so the footer buttons stay visible.
+            ClientSize = new Size(ClientSize.Width, root.GetPreferredSize(new Size(ClientSize.Width, 0)).Height);
+        }
+
+        private int Scaled(int value)
+        {
+            return (int)Math.Round(value * scale);
         }
 
         private TableLayoutPanel CreateSection(string title)
@@ -123,8 +137,13 @@ namespace CutTool.Native
                 ForeColor = Color.FromArgb(75, 82, 90),
                 Padding = new Padding(0, 4, 0, 6)
             };
+            section.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             section.Controls.Add(heading, 0, 0);
             section.SetColumnSpan(heading, 2);
+            // AddRow appends below the heading. Sharing row 0 with it made the
+            // table shuffle the cells, so labels landed next to the wrong
+            // controls and the save button was pushed outside the window.
+            section.RowCount = 1;
             return section;
         }
 
@@ -178,7 +197,10 @@ namespace CutTool.Native
             using (var dialog = new FolderBrowserDialog())
             {
                 dialog.Description = "选择默认截图保存目录";
-                dialog.SelectedPath = directoryBox.Text;
+                // Screenshots fall back to Pictures when the folder is unset or gone.
+                dialog.SelectedPath = Directory.Exists(directoryBox.Text)
+                    ? directoryBox.Text
+                    : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
                 if (dialog.ShowDialog(this) == DialogResult.OK) directoryBox.Text = dialog.SelectedPath;
             }
         }

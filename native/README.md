@@ -1,4 +1,4 @@
-# CutTool Native 2.0.4
+# CutTool Native 2.0.5
 
 CutTool Native is the lightweight Windows implementation. It uses Win32 and
 WinForms directly and does not start Electron, Chromium, Node.js, a GPU helper,
