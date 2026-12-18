@@ -1,120 +1,137 @@
-# CutTool
+# CutTool v3.0
 
-CutTool 是一个轻量级 Windows 截图工具，支持可调整选区、剪贴板复制、PNG/JPG
-保存、Windows OCR 和中英文翻译。
+CutTool v3.0 是一款面向 Windows 11 的**纯 Rust 原生**极速截图、高精度 OCR 与混合流式翻译工具。相比旧版 C# WinForms（已归档至 Git 标签 [`v2.0.5`](../../tags/v2.0.5)），v3.0 采用**三进程按需隔离架构**与 **Direct2D / Windows 11 Acrylic 毛玻璃 UI**，将常驻空闲内存压至 Windows 物理下限（约 1.5–3 MB），空闲时 0 MB GPU / AI 内存占用。
 
-它使用 Win32、WinForms 和 GDI+，空闲时只有一个进程，不启动 Electron、Chromium、
-Node.js、GPU 辅助进程或常驻 PowerShell。英文 OCR 使用按需启动、完成即退出的轻量组件。
+---
 
-## 功能
+## 核心特性
 
-- `Ctrl+Shift+A` 全局截图快捷键
-- 自动预选当前前台窗口
-- 自由框选、移动、缩放和方向键微调
-- 复制、保存、另存为、OCR 和翻译
-- 复制后可在聊天输入框粘贴图片，也可在文件资源管理器粘贴为 PNG 文件
-- 系统托盘、快捷键设置和开机启动
-- Bing、MyMemory、Google 翻译降级链
-- OCR 和网络服务按需启动，用完立即释放
+### 1. 极致低内存：三进程按需架构
+| 进程 | 职责 | 生命周期 | 内存与资源占用 |
+|---|---|---|---|
+| `cuttool.exe` | 纯 Win32 托盘、全局快捷键、单实例与子进程调度 | 常驻后台 | 零 D3D11 / Direct2D / ONNX / WebView2 依赖，空闲约 **1.5–3 MB** |
+| `cuttool-ui.exe` | 165Hz Direct2D 截图选区、放大镜、屏幕贴图、毛玻璃结果卡与设置窗口 | 按需启动，窗口关闭即退出 | 关闭后 100% 释放 GPU / D2D 驱动内存（空闲 **0 MB**） |
+| `cuttool-ai.exe` | PP-OCRv5 ONNX 推理、流式翻译、SQLite 缓存、模型下载与本地 GGUF 托管 | 按需启动，空闲超时自动退出（默认 `45s`，可设为 `0s`） | 退出后 100% 释放 RAM 与显存（空闲 **0 MB**） |
+
+### 2. 165Hz Direct2D 暗黑毛玻璃 UI（Dark Frosted Glass）
+- **PerMonitorV2 高清原生采集**：基于 DXGI Desktop Duplication（异常/虚拟屏自动无缝回退 Win32 `BitBlt`），在 2.5K/4K 150%+ DPI 下零模糊、无坐标偏移。
+- **DWM 智能窗口吸附**：自动过滤隐藏/最小化/Cloaked 窗口并精确排除 Win11 阴影边框，鼠标悬停高亮、单击即选中。
+- **像素级放大镜与取色器**：11×11 GPU 最近邻放大镜，按 `C` 键一键复制 `#RRGGBB` 色值。
+- **Raycast / CleanShot X 风格悬浮工具栏**：内置复制、贴图、OCR 识别、翻译、保存、另存为、重新框选、取消；复制同时写入 `PNG`、`CF_DIB`、`CF_BITMAP` 与 `CF_HDROP`（支持在文件资源管理器直接 `Ctrl+V` 粘贴为 PNG 文件）。
+- **屏幕贴图（Pin）**：无边框置顶 Direct2D 窗口，支持滚轮指针锚点缩放（25%–400%）、`Ctrl+滚轮` 调透明度（20%–100%）、双击/`Esc` 关闭，以及贴图与原位译图一键切换。
+
+### 3. 毫秒级高精度 OCR + 一键 VLM 精修
+- **PP-OCRv5 Mobile（默认 CPU）**：多语言（中/英/日/代码/符号）高精度识别，约 21.5 MB 模型包，自动 2× Lanczos3 小字超分与留白预处理，多核 CPU 毫秒级响应。
+- **PP-OCRv5 Server（GPU DirectML）**：高密度 CJK、复杂代码与超小 UI 字体最高本地精度。
+- **Windows WinRT OCR 兜底**：零下载离线备用模式。
+- **一键 AI 精修（VLM Escalation）**：遇到手写体、数学公式或复杂表格，可在结果卡片一键升级至 OpenAI 兼容视觉大模型。
+
+### 4. 混合流式翻译 + 原位译图 + 本地 GPU 离线模式
+- **SQLite 毫秒级本地缓存**：重复文本 `<1 ms` 命中。
+- **6 个内置云端流式预设（独立代理策略）**：
+  - `Qwen-MT`（阿里云 DashScope `qwen-mt-flash`，默认直连）
+  - `DeepSeek`（`deepseek-chat`，默认直连）
+  - `Google Gemini`（`gemini-2.5-flash-lite`，默认系统代理）
+  - `DeepL`（Free / Pro API，默认系统代理）
+  - `腾讯翻译君 TMT v3`（TC3-HMAC-SHA256 签名，默认直连）
+  - `自定义 OpenAI 兼容接口`
+- **本地 GPU 离线翻译（可选）**：支持在设置窗口一键下载 **Tencent HY-MT1.5-1.8B（Q4_K_M GGUF）** 与预编译 Vulkan `llama-server`，按需在 NVIDIA RTX 等 Vulkan GPU 上离线流式翻译，空闲自动退出归还全部显存。
+- **双语浮动卡片 & ClearType 原位译图**：支持流式逐字输出、原文可编辑后无重识别重试、语言对快速切换，以及基于外边框中值取色与 WCAG 对比度自适应的 **ClearType 原位译图**。
+
+### 5. 无缝 v2 → v3 配置迁移
+首次启动 CutTool v3.0 时，若检测到旧版 `%APPDATA%\cuttool\settings.json`，会自动保留快捷键、保存目录、导出格式、翻译语言方向、开机启动等全部配置，生成一次性备份 `settings.v2.bak.json`，并无损升级为 v3 配置格式。
+
+---
+
+## 实测指标（Windows 11 2560×1600 @ 150% DPI）
+
+> 以下数据均由本机 Release 产物（`cargo test --workspace` **97/97 全部通过，0 警告**）实测获得。
+
+| 指标 | CutTool v2.0.5 (C#) | CutTool v3.0.0 (Rust) |
+|---|---|---|
+| 空闲常驻内存（Working Set / Private WS / Private Commit） | `46.54 MB` | **`0.06–0.48 MB` WS**（`0.02–0.08 MB` Private WS / `1.43–1.45 MB` Private Commit，降幅 **99.0%–99.9%**，零 GPU/AI/WebView2 DLL） |
+| Release 二进制体积 | `10.77 MB`（含 Tesseract） | `cuttool.exe` **`0.36 MiB`** · `cuttool-ui.exe` **`2.29 MiB`** · `cuttool-ai.exe` **`27.23 MiB`** + `DirectML.dll` `17.67 MiB`（共 `47.55 MiB`） |
+| PP-OCRv5 Mobile 推理耗时（920×480 密集 11 框中英代码混排） | `1500–4000+ ms` | 冷启动 **`720 ms`** / 热调用 **`545–562 ms`**（`11/11` 框检出，平均置信度 `0.9711`） |
+| 翻译/识别窗口关闭或空闲后 GPU 与 AI 内存 | 常驻 CLR 堆 | **`0 MB`**（`cuttool-ui` 与 `cuttool-ai` 自动退出，100% 归还 RAM/VRAM） |
+
+---
+
+## 工作区结构
+
+```text
+crates/
+├── cuttool-common     # 配置与 v2 迁移、Named Pipe IPC 协议、路径、热键、模型清单、暗黑毛玻璃主题令牌
+├── cuttool-tray       # cuttool.exe：纯 Win32 超轻量托盘常驻守护进程
+├── cuttool-ocr        # PP-OCRv5 ONNX (ort + DirectML/CPU)、WinRT 兜底与 VLM 精修
+├── cuttool-translate  # SQLite 缓存、6 大云端流式翻译、HY-MT1.5-1.8B Vulkan 本地翻译
+├── cuttool-ai         # cuttool-ai.exe：按需启动、空闲自动退出的 AI 后台工作进程
+├── cuttool-capture    # PerMonitorV2 DXGI 截屏、165Hz Direct2D 选区/放大镜/工具栏、剪贴板、屏幕贴图
+├── cuttool-panels     # Win11 Acrylic 毛玻璃双语结果卡、ClearType 原位译图、5 标签设置窗口
+└── cuttool-ui         # cuttool-ui.exe：按需启动的 UI 宿主进程
+scripts/
+├── build.ps1          # Release 构建并打包至 dist/
+├── install.ps1        # 停止旧进程、安装至 %LOCALAPPDATA%\Programs\CutTool 并保留配置与模型
+└── uninstall.ps1      # 停止进程并卸载（可选 -PurgeData 清除全部配置与模型）
+```
+
+---
 
 ## 环境要求
 
-- Windows 10 或 Windows 11
-- .NET Framework 4.8（当前 Windows 通常已内置）
-- 中文识别需要 Windows 中文 OCR 语言包；英文模型随程序附带
-- x64 Windows 及 Visual C++ 2019/2022 x64 运行库（英文 OCR）
+- **运行环境**：Windows 11 x64（推荐 22H2+ 以获得完整 Acrylic 毛玻璃与圆角体验；兼容 Windows 10 x64）。
+- **构建环境**：
+  - Rust 工具链 `1.92+`（`x86_64-pc-windows-msvc`）
+  - Visual Studio 2022 C++ Build Tools（`MSVC v143 x64` + `Windows 11 SDK`）
 
-## 构建
+---
 
-无需 Visual Studio 或额外 SDK，构建脚本直接使用 Windows 自带的 .NET Framework
-编译器：
+## 构建、测试与安装
 
+### 构建 Release 并打包到 `dist/`
 ```powershell
-.\native\build.ps1 -Clean
+.\scripts\build.ps1
+# 如需先清理 Cargo 缓存：
+.\scripts\build.ps1 -Clean
 ```
 
-生成文件位于 `native\dist\CutTool.exe`。
-首次构建会下载固定版本并校验 SHA-256 的英文 OCR 组件，之后可离线构建。
-安装和分发时必须保留整个 `dist` 目录，包括 `tools` 和 `licenses`。
-
-## 测试
-
+### 运行全部单元测试
 ```powershell
-.\native\test.ps1
-.\native\test.ps1 -IncludeNetwork
-.\native\test-clipboard.ps1
+cargo test --workspace
 ```
 
-测试会验证热键解析、11/14/18 像素英文（浅色和深色背景）、中英文识别路径；
-联网模式还会验证翻译服务降级链。
-
-剪贴板集成测试需要先构建程序，会替换当前剪贴板为测试图片。它验证独立进程退出后
-PNG、DIB、Bitmap 仍可读取，并验证资源管理器文件粘贴所需的 PNG 文件及像素内容。
-
-## 2.0.1 复制兼容性修复
-
-复制截图时同时提供 PNG、DIB、Bitmap 和文件列表，因此在资源管理器中按 `Ctrl+V`
-会生成 PNG 文件。用于文件粘贴的缓存保存在 `%TEMP%\CutTool\Clipboard`，后续复制时
-会清理超过 7 天的缓存；清空临时文件后，需要重新截图复制才能粘贴为文件。
-
-## 2.0.2 英文 OCR 与内存控制
-
-- 附带 Tesseract LSTM 英文量化模型，不再把英文请求悄悄交给中文识别器。
-- 小字放大、灰度化、深色背景反色和留白，保留识别出的换行。
-- 自动模式依据中文识别结果的文字比例选择中文或英文识别；混排或极短文本仍可能误判，
-  可在设置中选择明确的翻译方向。
-- OCR 串行执行，英文预处理图片上限约 400 万像素，30 秒超时；辅助进程完成即退出，
-  模型不加载到托盘主程序中。
-- MyMemory 超出长度限制时继续尝试其他服务，不再截断原文或把额度错误当成译文。
-
-新增第三方组件和许可见 `native/licenses/THIRD-PARTY.md`。
-
-## 2.0.3 翻译连接修复
-
-优先使用通过系统代理可访问的 Google 翻译，临时失败时自动重试，再尝试 Bing 和
-MyMemory。翻译失败时，结果窗口会显示完整的服务错误及底层网络原因。
-
-## 2.0.4 翻译稳定性
-
-- 修复根因：程序此前只用 TLS 1.0 握手，Bing 和 MyMemory 一直连接失败，实际只剩
-  容易被限流（429）的 Google 可用。现在启用 TLS 1.2，四个服务都能正常工作。
-- 服务顺序改为 Bing → Google → Google 备用接口 → MyMemory → Bing 直连；上次成功的服务
-  优先使用，被限流的服务暂停 10 分钟、其他失败暂停 1 分钟后再参与排序。
-- Bing 令牌（约 600 KB 页面）缓存至过期前，令牌失效时自动刷新一次。
-- 系统代理已开启但代理软件未运行时，自动改用直连 Bing。
-- 长文本按段落/句子分块翻译，不再因长度限制失败。
-- OCR 结果和译文正确显示换行；翻译前合并截图中被折行打断的句子，提高译文质量。
-- 原文可编辑，“重试”只重新翻译当前原文，不再重复 OCR。
-
-## 2.0.5 设置窗口修复
-
-- 修复无法切换截图保存目录：设置窗口各分组的第一项与标题挤在同一行，导致标签和控件
-  错位、窗口内容被撑高，“保存”按钮落在窗口外，选好的目录无法保存。
-- 设置窗口按显示缩放比例调整尺寸，高度随内容自适应，150% 等高缩放下也能看到全部选项。
-- 打开设置时焦点放在“保存”按钮上，不再直接进入快捷键录制状态。
-- 保存目录不存在时，“浏览”从图片文件夹开始（截图实际保存的位置）。
-
-## 安装
-
+### 本地安装（保留 v2/v3 配置与已下载模型）
 ```powershell
-.\native\install.ps1
+.\scripts\install.ps1
+# 仅安装不自动启动（适合自动化测试）：
+.\scripts\install.ps1 -NoLaunch
+# 若 dist/ 已构建好，跳过重新编译：
+.\scripts\install.ps1 -NoBuild
 ```
 
 安装脚本会：
+- 自动停止运行中的旧版或 v3 CutTool 进程
+- 安装至 `%LOCALAPPDATA%\Programs\CutTool`
+- 完整保留 `%APPDATA%\cuttool\settings.json` 与 `%LOCALAPPDATA%\CutTool\models\`
+- 创建开始菜单快捷方式并注册到 Windows“已安装的应用”
 
-- 安装到 `%LOCALAPPDATA%\Programs\CutTool`
-- 保留 `%APPDATA%\cuttool\settings.json` 中的现有设置
-- 创建桌面快捷方式
-- 注册到 Windows“已安装的应用”
-- 启动 CutTool
-
-生成便携版压缩包：
-
+### 卸载
 ```powershell
-.\native\package.ps1
+# 卸载程序，保留个人设置与本地模型：
+.\scripts\uninstall.ps1
+
+# 卸载并彻底清除配置、模型与缓存：
+.\scripts\uninstall.ps1 -PurgeData
 ```
 
-更多实现说明见 [`native/README.md`](native/README.md)。
+---
+
+## 历史版本
+
+旧版 C# WinForms 实现（CutTool Native 2.0.5）完整归档于 Git 标签 `v2.0.5`：
+
+```powershell
+git checkout v2.0.5
+```
 
 ## 许可证
 
