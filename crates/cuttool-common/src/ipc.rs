@@ -23,6 +23,9 @@ pub const AI_PIPE_NAME: &str = r"\\.\pipe\cuttool-ai-v3";
 /// Named pipe hosted by the resident `cuttool.exe` tray daemon.
 pub const TRAY_PIPE_NAME: &str = r"\\.\pipe\cuttool-tray-v3";
 
+/// Named pipe hosted by the ephemeral `cuttool-ui.exe` host process.
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\cuttool-ui-v3";
+
 /// Maximum permitted single IPC frame payload size (64 MiB).
 pub const MAX_IPC_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
@@ -238,6 +241,27 @@ pub enum TrayResponse {
     Ok,
     Pong { pid: u32 },
     Error { message: String },
+}
+
+/// Commands sent from `cuttool.exe` (tray daemon) to `cuttool-ui.exe` over [`UI_PIPE_NAME`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
+pub enum UiCommand {
+    Capture,
+    OpenSettings,
+    PinImage { path: PathBuf },
+    OcrImage { path: PathBuf },
+    TranslateImage { path: PathBuf },
+    Ping,
+}
+
+/// Responses sent by `cuttool-ui.exe` back over [`UI_PIPE_NAME`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
+pub enum UiResponse {
+    Ok,
+    Busy,
+    Error(String),
 }
 
 /// Encodes any serializable message into a length-prefixed JSON frame
@@ -615,6 +639,51 @@ mod tests {
     fn pipe_names_match_v3_contract() {
         assert_eq!(AI_PIPE_NAME, r"\\.\pipe\cuttool-ai-v3");
         assert_eq!(TRAY_PIPE_NAME, r"\\.\pipe\cuttool-tray-v3");
+        assert_eq!(UI_PIPE_NAME, r"\\.\pipe\cuttool-ui-v3");
+    }
+
+    #[test]
+    fn round_trips_ui_commands_and_responses() {
+        let mut wire = Vec::new();
+        let cmds = vec![
+            UiCommand::Capture,
+            UiCommand::OpenSettings,
+            UiCommand::PinImage {
+                path: PathBuf::from(r"C:\tmp\pin.png"),
+            },
+            UiCommand::OcrImage {
+                path: PathBuf::from(r"C:\tmp\ocr.png"),
+            },
+            UiCommand::TranslateImage {
+                path: PathBuf::from(r"C:\tmp\tr.png"),
+            },
+            UiCommand::Ping,
+        ];
+        for cmd in &cmds {
+            write_frame(&mut wire, cmd).unwrap();
+        }
+        let mut cursor = Cursor::new(wire);
+        let mut decoded = Vec::new();
+        while let Some(cmd) = read_frame_opt::<_, UiCommand>(&mut cursor).unwrap() {
+            decoded.push(cmd);
+        }
+        assert_eq!(decoded, cmds);
+
+        let mut resp_wire = Vec::new();
+        let resps = vec![
+            UiResponse::Ok,
+            UiResponse::Busy,
+            UiResponse::Error("capture already active".to_string()),
+        ];
+        for resp in &resps {
+            write_frame(&mut resp_wire, resp).unwrap();
+        }
+        let mut resp_cursor = Cursor::new(resp_wire);
+        let mut decoded_resps = Vec::new();
+        while let Some(resp) = read_frame_opt::<_, UiResponse>(&mut resp_cursor).unwrap() {
+            decoded_resps.push(resp);
+        }
+        assert_eq!(decoded_resps, resps);
     }
 
     #[test]

@@ -20,16 +20,43 @@ repository = "https://github.com/Qishiyi418/cut-tool"
 rust-version = "1.92"
 
 [workspace.dependencies]
+# Internal workspace crates
 cuttool-common = { path = "crates/cuttool-common" }
 cuttool-ocr = { path = "crates/cuttool-ocr" }
 cuttool-translate = { path = "crates/cuttool-translate" }
 cuttool-capture = { path = "crates/cuttool-capture" }
 cuttool-panels = { path = "crates/cuttool-panels" }
 
+# Core / serialization / errors
 dirs = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+chrono = "0.4"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+# Win32 / WinRT / Direct2D / DXGI (each crate opts into only its minimal features)
+windows = { version = "0.61", default-features = false }
+windows-core = "0.61"
+
+# Async / HTTP / streaming / IPC
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync", "io-util", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "stream"] }
+futures-util = "0.3"
+
+# Local OCR & imaging
+ort = { version = "=2.0.0-rc.15", features = ["directml"] }
+ndarray = "0.17"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+imageproc = "0.25"
+
+# Cache / auth signing / archive extraction
+rusqlite = { version = "0.35", features = ["bundled"] }
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = "s"
