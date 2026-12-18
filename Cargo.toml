@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cuttool-common",
+    "crates/cuttool-tray",
+    "crates/cuttool-ocr",
+    "crates/cuttool-translate",
+    "crates/cuttool-ai",
+    "crates/cuttool-capture",
+    "crates/cuttool-panels",
+    "crates/cuttool-ui",
+]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["CutTool Contributors"]
+repository = "https://github.com/Qishiyi418/cut-tool"
+rust-version = "1.92"
+
+[workspace.dependencies]
+cuttool-common = { path = "crates/cuttool-common" }
+cuttool-ocr = { path = "crates/cuttool-ocr" }
+cuttool-translate = { path = "crates/cuttool-translate" }
+cuttool-capture = { path = "crates/cuttool-capture" }
+cuttool-panels = { path = "crates/cuttool-panels" }
+
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.release.package.cuttool-ocr]
+opt-level = 3
+
+[profile.release.package.cuttool-ai]
+opt-level = 3

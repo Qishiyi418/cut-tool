@@ -1,0 +1,12 @@
+[package]
+name = "cuttool-translate"
+description = "Streaming cloud and local GPU translation providers with SQLite cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cuttool-common.workspace = true

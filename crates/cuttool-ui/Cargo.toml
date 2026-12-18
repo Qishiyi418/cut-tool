@@ -1,0 +1,18 @@
+[package]
+name = "cuttool-ui"
+description = "Ephemeral Direct2D/Acrylic UI host for capture overlay, result panels, pins, and settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "cuttool-ui"
+path = "src/main.rs"
+
+[dependencies]
+cuttool-common.workspace = true
+cuttool-capture.workspace = true
+cuttool-panels.workspace = true

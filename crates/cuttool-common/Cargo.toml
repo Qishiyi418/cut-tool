@@ -1,0 +1,15 @@
+[package]
+name = "cuttool-common"
+description = "Shared settings, IPC protocol, paths, hotkey parser, and model registry for CutTool v3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

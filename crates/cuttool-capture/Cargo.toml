@@ -1,0 +1,12 @@
+[package]
+name = "cuttool-capture"
+description = "PerMonitorV2 DXGI Desktop Duplication capture, Direct2D overlay, magnifier, and annotations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cuttool-common.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "cuttool-tray"
+description = "Ultra-lean Win32 resident tray and global hotkey daemon for CutTool v3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "cuttool"
+path = "src/main.rs"
+
+[dependencies]
+cuttool-common.workspace = true

@@ -3,24 +3,30 @@
 .vscode/
 .idea/
 
-# Legacy Electron implementation and generated runtime
-assets/
-dist/
-node_modules/
-src/
-test/
-package.json
-package-lock.json
+# Rust build artifacts
+/target/
+**/target/
+*.pdb
+*.rs.bk
 
-# Native build outputs
-native/assets/
-native/dist/
-native/release/
-native/test-dist/
-native/clipboard-test-dist/
-native/dependencies/
+# Distribution and runtime model downloads (root-scoped)
+/dist/
+/models/
+/release/
 
-# User-specific build files
+# Legacy v2 local build artifacts (v2.0.5 archived at git tag v2.0.5)
+/native/
+
+# Legacy Electron remnants (root-scoped so crates/*/src/ is tracked)
+/assets/
+/node_modules/
+/src/
+/test/
+/package.json
+/package-lock.json
+
+# User-specific and temporary files
 *.user
 *.suo
 *.log
+*.tmp

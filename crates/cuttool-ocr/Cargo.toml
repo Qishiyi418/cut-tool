@@ -1,0 +1,12 @@
+[package]
+name = "cuttool-ocr"
+description = "High-accuracy local PP-OCRv5 ONNX, WinRT fallback, and VLM escalation OCR engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cuttool-common.workspace = true
