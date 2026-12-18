@@ -287,7 +287,6 @@ fn capture_dxgi_output(
     let output1: IDXGIOutput1 = output.cast()?;
     let dupl = unsafe { output1.DuplicateOutput(device)? };
 
-    let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
     let mut resource_opt: Option<IDXGIResource> = None;
 
     // On Windows DXGI Desktop Duplication, the first `AcquireNextFrame` frequently
@@ -297,7 +296,7 @@ fn capture_dxgi_output(
     // captures the static desktop cleanly with zero black-screen risk.
     let mut acquired = false;
     for attempt in 0..3u32 {
-        frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
         resource_opt = None;
         let timeout_ms = if attempt == 0 { 40 } else { 30 };
         match unsafe { dupl.AcquireNextFrame(timeout_ms, &mut frame_info, &mut resource_opt) } {

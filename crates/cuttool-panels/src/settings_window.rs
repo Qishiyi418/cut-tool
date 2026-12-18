@@ -61,9 +61,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, WM_APP,
     WM_CLOSE, WM_CREATE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_PRINTCLIENT, WM_SETCURSOR, WM_SETFONT,
-    WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP,
-    WS_THICKFRAME,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT,
+    WM_SETCURSOR, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN,
+    WS_EX_APPWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 use windows_core::{w, PCWSTR};
 
@@ -2591,6 +2591,15 @@ unsafe extern "system" fn settings_wndproc(
             return LRESULT(0);
         }
         return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    if msg == WM_NCACTIVATE {
+        // Prevent DefWindowProcW from painting a thick legacy white WS_THICKFRAME
+        // border when the borderless Acrylic window loses or regains focus.
+        let _ = InvalidateRect(Some(hwnd), None, false);
+        return LRESULT(1);
+    }
+    if msg == WM_NCPAINT {
+        return LRESULT(0);
     }
 
     if msg == WM_CREATE {
