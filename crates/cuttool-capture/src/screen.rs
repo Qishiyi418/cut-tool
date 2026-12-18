@@ -290,14 +290,25 @@ fn capture_dxgi_output(
     let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
     let mut resource_opt: Option<IDXGIResource> = None;
 
-    // Retry briefly if the first acquire returns WAIT_TIMEOUT on an idle desktop.
+    // On Windows DXGI Desktop Duplication, the first `AcquireNextFrame` frequently
+    // returns `S_OK` with `LastPresentTime == 0` (an uninitialized all-black surface
+    // or pointer-only update). Release dummy frames and only accept a real presented
+    // desktop frame (`LastPresentTime != 0`); otherwise fail fast so GDI BitBlt
+    // captures the static desktop cleanly with zero black-screen risk.
     let mut acquired = false;
     for attempt in 0..3u32 {
-        let timeout_ms = if attempt == 0 { 120 } else { 60 };
+        frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+        resource_opt = None;
+        let timeout_ms = if attempt == 0 { 40 } else { 30 };
         match unsafe { dupl.AcquireNextFrame(timeout_ms, &mut frame_info, &mut resource_opt) } {
             Ok(()) => {
-                acquired = true;
-                break;
+                if frame_info.LastPresentTime != 0 && resource_opt.is_some() {
+                    acquired = true;
+                    break;
+                }
+                // Release dummy/pointer-only frame (LastPresentTime == 0) before retrying.
+                resource_opt = None;
+                let _ = unsafe { dupl.ReleaseFrame() };
             }
             Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
             Err(err) => return Err(err.into()),
@@ -305,7 +316,8 @@ fn capture_dxgi_output(
     }
     if !acquired {
         return Err(CaptureError::ScreenCapture(
-            "DXGI AcquireNextFrame timed out".to_string(),
+            "DXGI AcquireNextFrame produced no presented desktop frame (falling back to GDI)"
+                .to_string(),
         ));
     }
 
@@ -374,11 +386,50 @@ fn capture_dxgi_output(
         unsafe {
             context.Unmap(&staging_res, 0);
         }
-        blit_res
+        blit_res?;
+
+        // Hybrid iGPU/dGPU guard: if a 16×16 sample grid across this output is
+        // completely zero RGB (0,0,0), treat DXGI readback as blank so the caller
+        // seamlessly falls back to GDI BitBlt (zero cost on real frames).
+        if is_region_all_black(output_rect, virtual_bounds, dst_bgra) {
+            return Err(CaptureError::ScreenCapture(
+                "DXGI readback returned an all-black surface (falling back to GDI)".to_string(),
+            ));
+        }
+        Ok(())
     })();
 
     let _ = unsafe { dupl.ReleaseFrame() };
     copy_result
+}
+
+/// Fast 16×16 grid check returning `true` if every sampled pixel in `region` has RGB == (0,0,0).
+fn is_region_all_black(region: ScreenRect, virtual_bounds: ScreenRect, bgra: &[u8]) -> bool {
+    let clipped = region.intersect(virtual_bounds);
+    if clipped.is_empty() {
+        return true;
+    }
+    let dst_w = virtual_bounds.width() as usize;
+    let dst_stride = dst_w * 4;
+    let w = clipped.width() as usize;
+    let h = clipped.height() as usize;
+    let ox = (clipped.left - virtual_bounds.left) as usize;
+    let oy = (clipped.top - virtual_bounds.top) as usize;
+
+    let cols = 16usize.min(w);
+    let rows = 16usize.min(h);
+    for r in 0..rows {
+        let y = oy + (r * h) / rows;
+        for c in 0..cols {
+            let x = ox + (c * w) / cols;
+            let off = y * dst_stride + x * 4;
+            if off + 2 < bgra.len() && (bgra[off] != 0 || bgra[off + 1] != 0 || bgra[off + 2] != 0)
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Copies a mapped BGRA8 DXGI output surface into the virtual desktop buffer,
@@ -583,5 +634,40 @@ fn capture_rect_via_gdi(
         let _ = ReleaseDC(None, screen_dc);
 
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn region_all_black_detects_zero_and_non_zero_pixels() {
+        let bounds = ScreenRect::from_xywh(0, 0, 64, 64);
+        let mut buf = vec![0u8; 64 * 64 * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px[3] = 0xFF;
+        }
+        assert!(is_region_all_black(bounds, bounds, &buf));
+        buf[0] = 42;
+        assert!(!is_region_all_black(bounds, bounds, &buf));
+    }
+
+    #[test]
+    fn live_virtual_desktop_capture_produces_non_black_frame() {
+        let started = Instant::now();
+        let snap = capture_virtual_desktop().expect("capture_virtual_desktop should succeed");
+        let elapsed_ms = started.elapsed().as_millis();
+        assert!(snap.image.width > 0 && snap.image.height > 0);
+        let non_black = !is_region_all_black(snap.bounds, snap.bounds, &snap.image.bgra);
+        println!(
+            "live_capture: {}x{} in {} ms, non_black={}",
+            snap.image.width, snap.image.height, elapsed_ms, non_black
+        );
+        assert!(
+            non_black,
+            "captured desktop frame must not be completely black"
+        );
     }
 }
