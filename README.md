@@ -38,8 +38,9 @@ CutTool v3.0 是一款面向 Windows 11 的**纯 Rust 原生**极速截图、高
 - **本地 GPU 离线翻译（可选）**：支持在设置窗口一键下载 **Tencent HY-MT1.5-1.8B（Q4_K_M GGUF）** 与预编译 Vulkan `llama-server`，按需在 NVIDIA RTX 等 Vulkan GPU 上离线流式翻译，空闲自动退出归还全部显存。
 - **双语浮动卡片 & ClearType 原位译图**：支持流式逐字输出、原文可编辑后无重识别重试、语言对快速切换，以及基于外边框中值取色与 WCAG 对比度自适应的 **ClearType 原位译图**。
 
-### 5. 无缝 v2 → v3 配置迁移
-首次启动 CutTool v3.0 时，若检测到旧版 `%APPDATA%\cuttool\settings.json`，会自动保留快捷键、保存目录、导出格式、翻译语言方向、开机启动等全部配置，生成一次性备份 `settings.v2.bak.json`，并无损升级为 v3 配置格式。
+### 5. 零 C 盘占用便携架构 & 无缝 v2 → v3 迁移
+- **纯 D 盘自包含目录（默认 `D:\CutTool`）**：程序本体、配置文件（`data\settings.json`）、本地 AI 模型（`data\models\`）、Vulkan `llama-server` 运行时（`data\runtime\llama\`）、SQLite 翻译缓存（`data\cache\`）与剪贴板临时图（`data\temp\Clipboard\`）全部收纳在安装目录下，支持环境变量 `CUTTOOL_HOME` 自定义，默认不在 C 盘写入文件或创建快捷方式。
+- **自动迁移**：安装脚本会自动把旧版 C 盘配置与模型无损迁入 `D:\CutTool\data\` 并清理 C 盘残留；首次启动时自动保留快捷键、保存目录、导出格式、翻译语言方向等 v2 配置，并生成一次性备份 `settings.v2.bak.json`。
 
 ---
 
@@ -49,8 +50,8 @@ CutTool v3.0 是一款面向 Windows 11 的**纯 Rust 原生**极速截图、高
 
 | 指标 | CutTool v2.0.5 (C#) | CutTool v3.0.0 (Rust) |
 |---|---|---|
-| 空闲常驻内存（Working Set / Private WS / Private Commit） | `46.54 MB` | **`0.06–0.48 MB` WS**（`0.02–0.08 MB` Private WS / `1.43–1.45 MB` Private Commit，降幅 **99.0%–99.9%**，零 GPU/AI/WebView2 DLL） |
-| Release 二进制体积 | `10.77 MB`（含 Tesseract） | `cuttool.exe` **`0.36 MiB`** · `cuttool-ui.exe` **`2.29 MiB`** · `cuttool-ai.exe` **`27.23 MiB`** + `DirectML.dll` `17.67 MiB`（共 `47.55 MiB`） |
+| 空闲常驻内存（Working Set / Private WS / Private Commit） | `46.54 MB` | **托盘实机常驻 `0.38–1.21 MB` WS**（`--memory-probe` `0.06–0.48 MB` WS / `1.43–1.73 MB` Private Commit，降幅 **97.4%–99.9%**，零 GPU/AI/WebView2 DLL） |
+| Release 二进制体积 | `10.77 MB`（含 Tesseract） | `cuttool.exe` **`0.36 MiB`** · `cuttool-ui.exe` **`2.29 MiB`** · `cuttool-ai.exe` **`27.23 MiB`** + `DirectML.dll` `17.67 MiB`（共 `47.56 MiB`） |
 | PP-OCRv5 Mobile 推理耗时（920×480 密集 11 框中英代码混排） | `1500–4000+ ms` | 冷启动 **`720 ms`** / 热调用 **`545–562 ms`**（`11/11` 框检出，平均置信度 `0.9711`） |
 | 翻译/识别窗口关闭或空闲后 GPU 与 AI 内存 | 常驻 CLR 堆 | **`0 MB`**（`cuttool-ui` 与 `cuttool-ai` 自动退出，100% 归还 RAM/VRAM） |
 
@@ -70,7 +71,7 @@ crates/
 └── cuttool-ui         # cuttool-ui.exe：按需启动的 UI 宿主进程
 scripts/
 ├── build.ps1          # Release 构建并打包至 dist/
-├── install.ps1        # 停止旧进程、安装至 %LOCALAPPDATA%\Programs\CutTool 并保留配置与模型
+├── install.ps1        # 停止旧进程、部署至 D:\CutTool（便携自包含，默认不写 C 盘快捷方式）并自动迁移配置与模型
 └── uninstall.ps1      # 停止进程并卸载（可选 -PurgeData 清除全部配置与模型）
 ```
 
@@ -99,20 +100,22 @@ scripts/
 cargo test --workspace
 ```
 
-### 本地安装（保留 v2/v3 配置与已下载模型）
+### 本地安装（默认部署到 `D:\CutTool`，零 C 盘占用）
 ```powershell
 .\scripts\install.ps1
-# 仅安装不自动启动（适合自动化测试）：
-.\scripts\install.ps1 -NoLaunch
+# 自定义安装目录：
+.\scripts\install.ps1 -InstallDir "E:\Tools\CutTool"
 # 若 dist/ 已构建好，跳过重新编译：
 .\scripts\install.ps1 -NoBuild
+# 仅安装不自动启动：
+.\scripts\install.ps1 -NoLaunch
 ```
 
 安装脚本会：
 - 自动停止运行中的旧版或 v3 CutTool 进程
-- 安装至 `%LOCALAPPDATA%\Programs\CutTool`
-- 完整保留 `%APPDATA%\cuttool\settings.json` 与 `%LOCALAPPDATA%\CutTool\models\`
-- 创建开始菜单快捷方式并注册到 Windows“已安装的应用”
+- 部署至 `D:\CutTool`（或 `-InstallDir` 指定路径），全部配置、模型与缓存收纳在 `<InstallDir>\data\`
+- 自动把旧版 C 盘配置与模型无损迁入 `data\` 并清理 C 盘残留目录与快捷方式
+- 默认不在 C 盘创建开始菜单或桌面快捷方式（如需创建可显式加 `-CreateStartMenuShortcut` / `-CreateDesktopShortcut`）
 
 ### 卸载
 ```powershell
