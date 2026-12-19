@@ -161,10 +161,10 @@ where
     }
 
     let endpoint = openai_chat_completions_url(base_url);
-    let client = pool.client_with_timeout(&config.proxy_mode, config.timeout_ms)?;
     let headers = build_extra_headers(config)?;
+    let disable_thinking = is_gemini_openai_endpoint(base_url, model);
 
-    let body = if is_qwen_mt_model(model) {
+    let mut body = if is_qwen_mt_model(model) {
         // DashScope qwen-mt-* models require a single user message with top-level `translation_options`.
         let user_content = match lines_for_inplace {
             Some(lines) => lines.join("\n"),
@@ -224,22 +224,27 @@ where
         })
     };
 
-    let response = client
-        .post(&endpoint)
-        .header(AUTHORIZATION, format!("Bearer {api_key}"))
-        .header(CONTENT_TYPE, "application/json")
-        .headers(headers)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|err| {
-            TranslateError::Network(format!(
-                "request to '{}' ({endpoint}) failed: {err}",
-                config.id
-            ))
-        })?;
+    // Disable hidden chain-of-thought thinking tokens on Gemini 2.5/3.x translation calls
+    // for dramatically faster TTFT; transparently retried without it if a model rejects it.
+    if disable_thinking {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("reasoning_effort".to_string(), json!("none"));
+        }
+    }
 
-    let status = response.status();
+    let mut response =
+        send_openai_post_with_retry(pool, config, &endpoint, api_key, &headers, &body).await?;
+
+    let mut status = response.status();
+    if status.as_u16() == 400 && disable_thinking {
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("reasoning_effort");
+        }
+        response =
+            send_openai_post_with_retry(pool, config, &endpoint, api_key, &headers, &body).await?;
+        status = response.status();
+    }
+
     if !status.is_success() {
         let err_body = response.text().await.unwrap_or_default();
         return Err(map_http_error(&config.id, status.as_u16(), &err_body));
@@ -269,6 +274,88 @@ where
             lines: None,
         })
     }
+}
+
+fn is_gemini_openai_endpoint(base_url: &str, model: &str) -> bool {
+    base_url
+        .to_ascii_lowercase()
+        .contains("generativelanguage.googleapis.com")
+        || model.trim().to_ascii_lowercase().starts_with("gemini-")
+}
+
+/// Sends an OpenAI-compatible POST with up to 2 automatic retries on transient/stale-socket
+/// transport errors, evicting the pooled client so retries always use a fresh TCP+TLS socket.
+async fn send_openai_post_with_retry(
+    pool: &HttpClientPool,
+    config: &TranslateProviderConfig,
+    endpoint: &str,
+    api_key: &str,
+    headers: &HeaderMap,
+    body: &Value,
+) -> Result<Response, TranslateError> {
+    const MAX_ATTEMPTS: usize = 3;
+    let mut last_err_detail = String::new();
+
+    for attempt in 0..MAX_ATTEMPTS {
+        let client = if attempt == 0 {
+            pool.client_with_timeout(&config.proxy_mode, config.timeout_ms)?
+        } else {
+            if attempt >= 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            pool.fresh_client_with_timeout(&config.proxy_mode, config.timeout_ms)?
+        };
+
+        match client
+            .post(endpoint)
+            .header(AUTHORIZATION, format!("Bearer {api_key}"))
+            .header(CONTENT_TYPE, "application/json")
+            .headers(headers.clone())
+            .json(body)
+            .send()
+            .await
+        {
+            Ok(resp) => return Ok(resp),
+            Err(err) => {
+                let detail = format_reqwest_error_chain(&err);
+                let retryable =
+                    err.is_connect() || err.is_request() || err.is_timeout() || err.is_body();
+                if retryable && attempt + 1 < MAX_ATTEMPTS {
+                    warn!(
+                        provider = %config.id,
+                        attempt = attempt + 1,
+                        error = %detail,
+                        "transient transport error sending translation request; retrying on fresh socket"
+                    );
+                    last_err_detail = detail;
+                    continue;
+                }
+                return Err(TranslateError::Network(format!(
+                    "request to '{}' ({endpoint}) failed: {detail}",
+                    config.id
+                )));
+            }
+        }
+    }
+
+    Err(TranslateError::Network(format!(
+        "request to '{}' ({endpoint}) failed after retries: {last_err_detail}",
+        config.id
+    )))
+}
+
+fn format_reqwest_error_chain(err: &reqwest::Error) -> String {
+    use std::error::Error as StdError;
+    let mut parts = vec![err.to_string()];
+    let mut current = err.source();
+    while let Some(src) = current {
+        let text = src.to_string();
+        if !text.is_empty() && !parts.iter().any(|p| p == &text) {
+            parts.push(text);
+        }
+        current = src.source();
+    }
+    parts.join(" -> ")
 }
 
 /// Translates using the DeepL v2 REST API with automatic Free (`:fx`) vs Pro endpoint routing.

@@ -27,7 +27,9 @@ pub const DEFAULT_READ_TIMEOUT_MS: u64 = 30_000;
 pub const DOWNLOAD_READ_TIMEOUT_MS: u64 = 60_000;
 
 /// Connection pool idle keep-alive timeout.
-const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+/// Kept short (20s) so local desktop proxies (e.g. Clash/Mihomo) never silently
+/// close an upstream tunnel out from under an idle pooled socket.
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Effective normalized proxy configuration used as the HTTP client cache key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -107,6 +109,50 @@ impl HttpClientPool {
 
         Ok(client)
     }
+
+    /// Evicts any cached client for `(proxy_mode, read_timeout_ms)` and creates a brand-new
+    /// `reqwest::Client` with an empty connection pool (used when retrying after a stale-socket error).
+    pub fn fresh_client_with_timeout(
+        &self,
+        proxy_mode: &ProxyMode,
+        read_timeout_ms: u64,
+    ) -> Result<Client, TranslateError> {
+        let effective_timeout_ms = if read_timeout_ms == 0 {
+            DEFAULT_READ_TIMEOUT_MS
+        } else {
+            read_timeout_ms
+        };
+        let resolved = resolve_proxy_mode(proxy_mode)?;
+        let key = ClientCacheKey {
+            proxy: resolved.clone(),
+            read_timeout_ms: effective_timeout_ms,
+        };
+
+        let client = build_client(&resolved, Duration::from_millis(effective_timeout_ms))?;
+
+        if let Ok(mut guard) = self.clients.write() {
+            if guard.len() >= 32 {
+                guard.clear();
+            }
+            guard.insert(key, client.clone());
+        }
+
+        Ok(client)
+    }
+
+    /// Best-effort background TCP+TLS pre-warm into the connection pool (e.g. while OCR runs).
+    pub async fn prewarm_origin(&self, proxy_mode: &ProxyMode, read_timeout_ms: u64, url: &str) {
+        let Ok(client) = self.client_with_timeout(proxy_mode, read_timeout_ms) else {
+            return;
+        };
+        // A tiny HEAD request establishes the proxy CONNECT + TLS session so the
+        // subsequent POST translation reuses the warm socket with 0 ms handshake.
+        let _ = client
+            .head(url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await;
+    }
 }
 
 /// Resolves a user-facing [`ProxyMode`] into a concrete [`ResolvedProxy`].
@@ -149,22 +195,33 @@ fn build_client(proxy: &ResolvedProxy, read_timeout: Duration) -> Result<Client,
     let mut builder = Client::builder()
         .no_proxy()
         .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-        .pool_max_idle_per_host(8)
+        .pool_max_idle_per_host(4)
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
         .read_timeout(read_timeout)
-        .tcp_keepalive(Duration::from_secs(30))
-        .http2_keep_alive_interval(Duration::from_secs(20))
-        .http2_keep_alive_timeout(Duration::from_secs(10))
-        .http2_keep_alive_while_idle(true)
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(15))
         .user_agent(concat!("CutTool/", env!("CARGO_PKG_VERSION")));
 
     match proxy {
-        ResolvedProxy::Direct => {}
+        ResolvedProxy::Direct => {
+            builder = builder
+                .http2_keep_alive_interval(Duration::from_secs(20))
+                .http2_keep_alive_timeout(Duration::from_secs(10))
+                .http2_keep_alive_while_idle(true);
+        }
         ResolvedProxy::All { url, no_proxy } => {
+            // Local HTTP CONNECT proxies (e.g. Clash/Mihomo on 127.0.0.1:7897) frequently
+            // drop or reset multiplexed HTTP/2 streams and idle H2 PINGs; forcing HTTP/1.1
+            // over proxied tunnels eliminates spurious `error sending request for url` failures.
+            builder = builder.http1_only();
             let mut p = Proxy::all(url).map_err(|err| {
                 TranslateError::InvalidConfig(format!("invalid proxy URL '{url}': {err}"))
             })?;
-            if let Some(bypass) = no_proxy.as_deref().and_then(NoProxy::from_string) {
+            if let Some(bypass) = no_proxy
+                .as_deref()
+                .and_then(sanitize_no_proxy_for_reqwest)
+                .and_then(|s| NoProxy::from_string(&s))
+            {
                 p = p.no_proxy(Some(bypass));
             }
             builder = builder.proxy(p);
@@ -174,14 +231,15 @@ fn build_client(proxy: &ResolvedProxy, read_timeout: Duration) -> Result<Client,
             https,
             no_proxy,
         } => {
-            let bypass_spec = no_proxy.as_deref();
+            builder = builder.http1_only();
+            let bypass_spec = no_proxy.as_deref().and_then(sanitize_no_proxy_for_reqwest);
             if let Some(http_url) = http {
                 let mut p = Proxy::http(http_url).map_err(|err| {
                     TranslateError::InvalidConfig(format!(
                         "invalid HTTP proxy URL '{http_url}': {err}"
                     ))
                 })?;
-                if let Some(bypass) = bypass_spec.and_then(NoProxy::from_string) {
+                if let Some(bypass) = bypass_spec.as_deref().and_then(NoProxy::from_string) {
                     p = p.no_proxy(Some(bypass));
                 }
                 builder = builder.proxy(p);
@@ -192,7 +250,7 @@ fn build_client(proxy: &ResolvedProxy, read_timeout: Duration) -> Result<Client,
                         "invalid HTTPS proxy URL '{https_url}': {err}"
                     ))
                 })?;
-                if let Some(bypass) = bypass_spec.and_then(NoProxy::from_string) {
+                if let Some(bypass) = bypass_spec.as_deref().and_then(NoProxy::from_string) {
                     p = p.no_proxy(Some(bypass));
                 }
                 builder = builder.proxy(p);
@@ -203,6 +261,49 @@ fn build_client(proxy: &ResolvedProxy, read_timeout: Duration) -> Result<Client,
     builder
         .build()
         .map_err(|err| TranslateError::Network(format!("failed to build HTTP client: {err}")))
+}
+
+/// Converts Windows wildcard entries (e.g. `*.local`, `127.*`, `192.168.*`, `10.*`)
+/// into RFC-standard `NO_PROXY` / CIDR rules accepted cleanly by `reqwest::NoProxy`.
+fn sanitize_no_proxy_for_reqwest(raw: &str) -> Option<String> {
+    let mut cleaned = Vec::new();
+    for entry in raw.split(',') {
+        let token = entry.trim();
+        if token.is_empty() || token == "*" {
+            continue;
+        }
+        let converted = if let Some(rest) = token.strip_prefix("*.") {
+            format!(".{rest}")
+        } else if token == "127.*" {
+            "127.0.0.0/8".to_string()
+        } else if token == "10.*" {
+            "10.0.0.0/8".to_string()
+        } else if token == "192.168.*" {
+            "192.168.0.0/16".to_string()
+        } else if let Some(prefix) = token.strip_suffix(".*") {
+            let parts: Vec<&str> = prefix.split('.').collect();
+            if parts.len() == 2 && parts.iter().all(|p| p.parse::<u8>().is_ok()) {
+                format!("{}.{}.0.0/16", parts[0], parts[1])
+            } else {
+                continue;
+            }
+        } else if token.contains('*') {
+            continue;
+        } else {
+            token.to_string()
+        };
+        if !cleaned
+            .iter()
+            .any(|e: &String| e.eq_ignore_ascii_case(&converted))
+        {
+            cleaned.push(converted);
+        }
+    }
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.join(","))
+    }
 }
 
 /// Reads `ProxyEnable`, `ProxyServer`, and `ProxyOverride` from Windows Internet Settings.

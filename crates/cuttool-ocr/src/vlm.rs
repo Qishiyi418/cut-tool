@@ -58,7 +58,6 @@ pub async fn recognize_vlm(
     let (mime, encoded_bytes) = prepare_vlm_image_bytes(image_bytes)?;
     let data_uri = format!("data:{mime};base64,{}", encode_base64(&encoded_bytes));
 
-    let client = build_http_client(&config.proxy_mode, &endpoint)?;
     let payload = json!({
         "model": model,
         "temperature": 0.0,
@@ -88,12 +87,33 @@ pub async fn recognize_vlm(
 
     debug!(endpoint = %endpoint, model = %model, "sending VLM OCR request");
 
-    let mut req = client.post(&endpoint).json(&payload);
-    if !api_key.is_empty() {
-        req = req.bearer_auth(api_key);
+    let mut last_err = None;
+    let mut resp_opt = None;
+    for attempt in 0..2usize {
+        let client = build_http_client(&config.proxy_mode, &endpoint)?;
+        let mut req = client.post(&endpoint).json(&payload);
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+        match req.send().await {
+            Ok(r) => {
+                resp_opt = Some(r);
+                break;
+            }
+            Err(err) => {
+                let retryable = err.is_connect() || err.is_request() || err.is_timeout();
+                if retryable && attempt == 0 {
+                    last_err = Some(err);
+                    continue;
+                }
+                return Err(err.into());
+            }
+        }
     }
-
-    let resp = req.send().await?;
+    let resp = match resp_opt {
+        Some(r) => r,
+        None => return Err(last_err.unwrap().into()),
+    };
     let status = resp.status();
     let body_text = resp.text().await?;
 
@@ -151,7 +171,8 @@ fn build_http_client(
 ) -> Result<reqwest::Client, OcrError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(60));
+        .timeout(Duration::from_secs(60))
+        .tcp_nodelay(true);
 
     match proxy_mode {
         ProxyMode::Direct => {
@@ -168,7 +189,7 @@ fn build_http_client(
             let proxy = reqwest::Proxy::all(&normalized).map_err(|e| {
                 OcrError::VlmConfig(format!("invalid custom proxy '{trimmed}': {e}"))
             })?;
-            builder = builder.no_proxy().proxy(proxy);
+            builder = builder.http1_only().no_proxy().proxy(proxy);
         }
         ProxyMode::System => {
             builder = builder.no_proxy();
@@ -178,7 +199,7 @@ fn build_http_client(
                     let proxy = reqwest::Proxy::all(&sys_proxy).map_err(|e| {
                         OcrError::VlmConfig(format!("invalid system proxy '{sys_proxy}': {e}"))
                     })?;
-                    builder = builder.proxy(proxy);
+                    builder = builder.http1_only().proxy(proxy);
                 }
             }
         }

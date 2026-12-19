@@ -28,7 +28,7 @@ use crate::http_pool::HttpClientPool;
 use crate::TranslateError;
 
 const HEALTH_POLL_TIMEOUT: Duration = Duration::from_secs(30);
-const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const DEFAULT_GGUF_FILENAME: &str = "HY-MT1.5-1.8B-Q4_K_M.gguf";
 const LLAMA_SERVER_EXE: &str = "llama-server.exe";
 
@@ -223,6 +223,13 @@ impl LocalLlmManager {
         }
     }
 
+    /// Best-effort background pre-warm spawning `llama-server.exe` while OCR runs.
+    pub async fn prewarm(&self, pool: &HttpClientPool, config: &LocalLlmConfig) {
+        if let Err(err) = self.ensure_server_ready(pool, config).await {
+            debug!(error = %err, "local llama-server background pre-warm skipped");
+        }
+    }
+
     /// Translates `text` (or 1-to-1 `lines_for_inplace`) using the local `HY-MT1.5-1.8B` GGUF model,
     /// spawning `llama-server.exe` lazily on first use and streaming tokens over SSE.
     pub async fn translate_stream<F>(
@@ -253,7 +260,6 @@ impl LocalLlmManager {
         }
 
         let port = self.ensure_server_ready(pool, config).await?;
-        let client = pool.client_with_timeout(&ProxyMode::Direct, 120_000)?;
         let endpoint = format!("http://127.0.0.1:{port}/v1/chat/completions");
 
         if let Some(lines) = lines_for_inplace {
@@ -276,9 +282,9 @@ impl LocalLlmManager {
                     accumulated_all.push_str(&delta);
                     on_delta(delta, accumulated_all.clone());
                 };
-                let translated_line =
-                    invoke_llama_chat_stream(&client, &endpoint, &prompt, &mut line_callback)
-                        .await?;
+                let translated_line = self
+                    .invoke_with_recovery(pool, config, &endpoint, &prompt, &mut line_callback)
+                    .await?;
                 let trimmed_line = translated_line.trim().to_string();
                 // Keep accumulated_all consistent with trimmed final lines.
                 accumulated_all.truncate(prefix_len);
@@ -293,12 +299,43 @@ impl LocalLlmManager {
             })
         } else {
             let prompt = format_hymt_prompt(text, from, to);
-            let translated =
-                invoke_llama_chat_stream(&client, &endpoint, &prompt, &mut on_delta).await?;
+            let translated = self
+                .invoke_with_recovery(pool, config, &endpoint, &prompt, &mut on_delta)
+                .await?;
             Ok(CloudTranslation {
                 translated: translated.trim().to_string(),
                 lines: None,
             })
+        }
+    }
+
+    /// Invokes local `llama-server` streaming completion with automatic 1-time recovery
+    /// (fresh loopback client + `ensure_server_ready`) if the local socket or process dropped.
+    async fn invoke_with_recovery<F>(
+        &self,
+        pool: &HttpClientPool,
+        config: &LocalLlmConfig,
+        endpoint: &str,
+        prompt: &str,
+        on_delta: &mut F,
+    ) -> Result<String, TranslateError>
+    where
+        F: FnMut(String, String) + Send,
+    {
+        let client = pool.client_with_timeout(&ProxyMode::Direct, 120_000)?;
+        match invoke_llama_chat_stream(&client, endpoint, prompt, on_delta).await {
+            Ok(text) => Ok(text),
+            Err(TranslateError::LocalRuntimeFailed(first_err)) => {
+                warn!(
+                    error = %first_err,
+                    "local llama-server transport failed; ensuring server is alive and retrying once"
+                );
+                let port = self.ensure_server_ready(pool, config).await?;
+                let fresh_client = pool.fresh_client_with_timeout(&ProxyMode::Direct, 120_000)?;
+                let retry_endpoint = format!("http://127.0.0.1:{port}/v1/chat/completions");
+                invoke_llama_chat_stream(&fresh_client, &retry_endpoint, prompt, on_delta).await
+            }
+            Err(other) => Err(other),
         }
     }
 
@@ -499,7 +536,13 @@ pub fn build_llama_server_args(gguf_path: &Path, port: u16, gpu_layers: i32) -> 
 
     args.extend([
         "-c".to_string(),
-        "4096".to_string(),
+        "2048".to_string(),
+        "-np".to_string(),
+        "1".to_string(),
+        "-fa".to_string(),
+        "on".to_string(),
+        "--cache-reuse".to_string(),
+        "16".to_string(),
         "--jinja".to_string(),
         "--no-warmup".to_string(),
     ]);
@@ -633,7 +676,13 @@ mod tests {
                 "--device",
                 "Vulkan0",
                 "-c",
-                "4096",
+                "2048",
+                "-np",
+                "1",
+                "-fa",
+                "on",
+                "--cache-reuse",
+                "16",
                 "--jinja",
                 "--no-warmup",
             ]

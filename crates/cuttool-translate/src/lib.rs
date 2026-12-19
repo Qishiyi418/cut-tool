@@ -179,6 +179,33 @@ impl TranslateService {
         self.local_llm.stop().await;
     }
 
+    /// Best-effort background pre-warm for whichever translation engine is configured as default:
+    /// - `CloudStream`: establishes TCP+TLS keep-alive to the active cloud provider endpoint.
+    /// - `LocalGpu`: spawns/warms `llama-server.exe` on RTX 4060 Vulkan in parallel with OCR.
+    pub async fn prewarm_for_settings(&self, settings: &AppSettings) {
+        match settings.default_translate_engine {
+            TranslateEngine::CloudStream => {
+                if let Some(provider) = settings
+                    .providers
+                    .iter()
+                    .find(|p| p.id == settings.active_provider_id && p.enabled)
+                {
+                    let base = provider.base_url.trim();
+                    if !provider.api_key.trim().is_empty() && !base.is_empty() {
+                        self.http_pool
+                            .prewarm_origin(&provider.proxy_mode, provider.timeout_ms, base)
+                            .await;
+                    }
+                }
+            }
+            TranslateEngine::LocalGpu => {
+                self.local_llm
+                    .prewarm(&self.http_pool, &settings.local_llm)
+                    .await;
+            }
+        }
+    }
+
     /// Executes a translation with <1 ms SQLite cache lookup and live streaming token deltas.
     pub async fn translate_stream<F>(
         &self,

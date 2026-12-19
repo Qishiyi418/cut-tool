@@ -356,6 +356,16 @@ where
             let _guard = state.begin_request(false);
             state.refresh_idle_ttl();
 
+            // Speculatively pre-warm the active translation engine (cloud TCP+TLS or
+            // local RTX 4060 Vulkan llama-server) in parallel while PP-OCRv5 runs on CPU!
+            {
+                let translate_svc = Arc::clone(&state.translate);
+                tokio::spawn(async move {
+                    let settings = SettingsStore::new().load_or_default();
+                    translate_svc.prewarm_for_settings(&settings).await;
+                });
+            }
+
             let ocr_arc = Arc::clone(&state.ocr);
             let ocr_res = tokio::task::spawn_blocking(move || {
                 let mut ocr = ocr_arc
