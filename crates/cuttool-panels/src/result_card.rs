@@ -722,11 +722,14 @@ impl ResultCardState {
     }
 
     fn banner_height(&self) -> f32 {
-        if self.mode == ResultCardMode::Translate
-            && self.view_tab == CardViewTab::BilingualText
-            && (self.missing_setup_banner || self.error_banner.is_some())
-        {
-            62.0
+        if self.mode == ResultCardMode::Translate && self.view_tab == CardViewTab::BilingualText {
+            if self.error_banner.is_some() {
+                78.0
+            } else if self.missing_setup_banner {
+                62.0
+            } else {
+                0.0
+            }
         } else if self.mode == ResultCardMode::Ocr && self.error_banner.is_some() {
             42.0
         } else {
@@ -943,10 +946,30 @@ impl ResultCardState {
             AiEvent::Error { code, message } => {
                 self.is_ocr_running = false;
                 self.is_translating = false;
-                if code == error_codes::AUTH_FAILED || code == error_codes::MODEL_NOT_INSTALLED {
+                let key_is_empty = self
+                    .settings
+                    .active_provider()
+                    .map(|p| p.api_key.trim().is_empty())
+                    .unwrap_or(true);
+                // Only show the "API key missing / model missing" setup banner when the key or
+                // local model is genuinely absent. When a configured cloud provider returns HTTP
+                // 401/403 (e.g. quota/billing/region error), surface the REAL error message!
+                let truly_missing_setup = code == error_codes::MODEL_NOT_INSTALLED
+                    || (code == error_codes::AUTH_FAILED
+                        && self.active_engine == TranslateEngine::CloudStream
+                        && key_is_empty);
+                if truly_missing_setup {
                     self.missing_setup_banner = true;
+                    self.error_banner = None;
+                } else {
+                    self.missing_setup_banner = false;
+                    self.error_banner = Some(message.clone());
+                    if self.mode == ResultCardMode::Translate
+                        && self.translated_text.trim().is_empty()
+                    {
+                        set_edit_text(self.translated_edit, &format!("[错误详情]\n{message}"));
+                    }
                 }
-                self.error_banner = Some(message);
                 self.badge_text = "执行失败".to_string();
                 self.badge_color = colors::STATUS_DANGER;
                 self.update_pulse_timer();
@@ -1176,10 +1199,17 @@ impl ResultCardState {
                 self.trigger_translation(true);
             }
             HitId::BannerDownloadLocal => {
-                (self.on_action)(ResultCardAction::OpenSettings {
-                    initial_tab: SettingsTab::Models,
-                    auto_download_local_bundle: true,
-                });
+                if is_local_translator_installed() {
+                    self.active_engine = TranslateEngine::LocalGpu;
+                    self.missing_setup_banner = false;
+                    self.error_banner = None;
+                    self.trigger_translation(true);
+                } else {
+                    (self.on_action)(ResultCardAction::OpenSettings {
+                        initial_tab: SettingsTab::Models,
+                        auto_download_local_bundle: true,
+                    });
+                }
             }
             HitId::BannerConfigKey => {
                 (self.on_action)(ResultCardAction::OpenSettings {
@@ -1643,10 +1673,75 @@ impl ResultCardState {
                     rect: retry_rect,
                 });
 
-                // Optional inline setup or error banner
+                // Optional inline error or setup banner
                 let mut dst_top = content_top + src_card_h + 12.0;
-                if self.missing_setup_banner {
-                    let br = rect_f(card_x, dst_top, card_w, 62.0);
+                let local_ready = is_local_translator_installed();
+                if let Some(ref err) = self.error_banner {
+                    let bh = self.banner_height();
+                    let br = rect_f(card_x, dst_top, card_w, bh);
+                    self.gfx.draw_surface_card(
+                        rt,
+                        br,
+                        10.0,
+                        color_f_alpha(colors::STATUS_DANGER, 0.12),
+                        color_f_alpha(colors::STATUS_DANGER, 0.45),
+                    );
+                    self.gfx.draw_text(
+                        rt,
+                        err,
+                        &self.typo.caption,
+                        rect_f(br.left + 12.0, br.top + 6.0, card_w - 24.0, 36.0),
+                        color_f(colors::STATUS_DANGER),
+                    );
+                    let action_y = br.top + 46.0;
+                    let local_label = if local_ready {
+                        "立即改用本地 RTX 4060 离线翻译"
+                    } else {
+                        "一键下载本地离线模型"
+                    };
+                    let local_w = if local_ready { 226.0 } else { 176.0 };
+                    let cfg_w = 124.0;
+                    let local_rect = rect_f(br.left + 12.0, action_y, local_w, 24.0);
+                    let cfg_rect = rect_f(br.left + 12.0 + local_w + 8.0, action_y, cfg_w, 24.0);
+
+                    self.gfx.draw_pill_button(
+                        rt,
+                        local_rect,
+                        local_label,
+                        Some(if local_ready {
+                            IconKind::Swap
+                        } else {
+                            IconKind::Download
+                        }),
+                        PillButtonStyle::Accent,
+                        self.hovered == Some(HitId::BannerDownloadLocal),
+                        self.pressed == Some(HitId::BannerDownloadLocal),
+                        false,
+                        &self.typo.badge_center,
+                    );
+                    self.gfx.draw_pill_button(
+                        rt,
+                        cfg_rect,
+                        "检查 API 配置",
+                        Some(IconKind::Settings),
+                        PillButtonStyle::Subtle,
+                        self.hovered == Some(HitId::BannerConfigKey),
+                        self.pressed == Some(HitId::BannerConfigKey),
+                        false,
+                        &self.typo.badge_center,
+                    );
+                    self.hit_regions.push(HitRegion {
+                        id: HitId::BannerDownloadLocal,
+                        rect: local_rect,
+                    });
+                    self.hit_regions.push(HitRegion {
+                        id: HitId::BannerConfigKey,
+                        rect: cfg_rect,
+                    });
+                    dst_top += bh + 8.0;
+                } else if self.missing_setup_banner {
+                    let bh = self.banner_height();
+                    let br = rect_f(card_x, dst_top, card_w, bh);
                     self.gfx.draw_surface_card(
                         rt,
                         br,
@@ -1654,14 +1749,24 @@ impl ResultCardState {
                         color_f_alpha(colors::STATUS_WARNING, 0.10),
                         color_f_alpha(colors::STATUS_WARNING, 0.42),
                     );
+                    let banner_title = if local_ready {
+                        "未配置云端 API Key — 可直接启用已下载的本地离线模型或填写云端 Key"
+                    } else {
+                        "未配置翻译 API Key — 可一键下载本地离线模型或填写云端 Key"
+                    };
                     self.gfx.draw_text(
                         rt,
-                        "未配置翻译 API Key — 可一键下载本地离线模型或填写云端 Key",
+                        banner_title,
                         &self.typo.caption,
                         rect_f(br.left + 12.0, br.top + 6.0, card_w - 24.0, 18.0),
                         color_f(colors::STATUS_WARNING),
                     );
-                    let dl_w = 224.0;
+                    let dl_label = if local_ready {
+                        "立即使用本地 RTX 4060 离线翻译"
+                    } else {
+                        "一键下载本地 RTX 4060 离线模型"
+                    };
+                    let dl_w = 228.0;
                     let key_w = 152.0;
                     let dl_rect = rect_f(br.left + 12.0, br.top + 30.0, dl_w, 24.0);
                     let key_rect = rect_f(br.left + 12.0 + dl_w + 8.0, br.top + 30.0, key_w, 24.0);
@@ -1669,8 +1774,12 @@ impl ResultCardState {
                     self.gfx.draw_pill_button(
                         rt,
                         dl_rect,
-                        "一键下载本地 RTX 4060 离线模型",
-                        Some(IconKind::Download),
+                        dl_label,
+                        Some(if local_ready {
+                            IconKind::Swap
+                        } else {
+                            IconKind::Download
+                        }),
                         PillButtonStyle::Accent,
                         self.hovered == Some(HitId::BannerDownloadLocal),
                         self.pressed == Some(HitId::BannerDownloadLocal),
@@ -1696,24 +1805,7 @@ impl ResultCardState {
                         id: HitId::BannerConfigKey,
                         rect: key_rect,
                     });
-                    dst_top += 70.0;
-                } else if let Some(ref err) = self.error_banner {
-                    let br = rect_f(card_x, dst_top, card_w, 62.0);
-                    self.gfx.draw_surface_card(
-                        rt,
-                        br,
-                        10.0,
-                        color_f_alpha(colors::STATUS_DANGER, 0.12),
-                        color_f_alpha(colors::STATUS_DANGER, 0.45),
-                    );
-                    self.gfx.draw_text(
-                        rt,
-                        err,
-                        &self.typo.body,
-                        rect_f(br.left + 12.0, br.top + 6.0, card_w - 24.0, 50.0),
-                        color_f(colors::STATUS_DANGER),
-                    );
-                    dst_top += 70.0;
+                    dst_top += bh + 8.0;
                 } else {
                     // Crisp horizontal specular divider
                     if let Ok(div) = self.gfx.brush(rt, color_f(colors::BORDER_SPECULAR)) {
