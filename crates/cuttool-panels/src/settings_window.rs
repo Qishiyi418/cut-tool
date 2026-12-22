@@ -2101,7 +2101,12 @@ impl SettingsState {
         } + 1 // proxy seg
             + usize::from(is_custom_proxy);
 
-        let card_h = 44.0 + (extra_rows as f32) * 38.0 + 52.0;
+        let has_err_feedback = self
+            .test_feedback
+            .as_ref()
+            .map(|f| !f.success && !self.test_in_progress)
+            .unwrap_or(false);
+        let card_h = 44.0 + (extra_rows as f32) * 38.0 + if has_err_feedback { 96.0 } else { 52.0 };
         self.gfx.draw_surface_card(
             rt,
             rect_f(x, card_top, w, card_h),
@@ -2235,20 +2240,43 @@ impl SettingsState {
         });
 
         if let Some(ref fb) = self.test_feedback {
-            let color = if self.test_in_progress {
-                colors::ACCENT_FOCUS
-            } else if fb.success {
-                colors::STATUS_SUCCESS
+            if !fb.success && !self.test_in_progress {
+                // Full-width wrapped error box beneath the test button so HTTP 401/403/network
+                // details are completely readable instead of getting truncated on a single line.
+                let err_box = rect_f(x + 16.0, row_y + 42.0, w - 32.0, 44.0);
+                self.gfx.draw_surface_card(
+                    rt,
+                    err_box,
+                    8.0,
+                    color_f_alpha(colors::STATUS_DANGER, 0.12),
+                    color_f_alpha(colors::STATUS_DANGER, 0.42),
+                );
+                self.gfx.draw_text(
+                    rt,
+                    &fb.message,
+                    &self.typo.caption,
+                    rect_f(
+                        err_box.left + 10.0,
+                        err_box.top + 4.0,
+                        err_box.right - err_box.left - 20.0,
+                        36.0,
+                    ),
+                    color_f(colors::STATUS_DANGER),
+                );
             } else {
-                colors::STATUS_DANGER
-            };
-            self.gfx.draw_text(
-                rt,
-                &fb.message,
-                &self.typo.caption,
-                rect_f(x + 154.0, row_y + 6.0, w - 170.0, 30.0),
-                color_f(color),
-            );
+                let color = if self.test_in_progress {
+                    colors::ACCENT_FOCUS
+                } else {
+                    colors::STATUS_SUCCESS
+                };
+                self.gfx.draw_text(
+                    rt,
+                    &fb.message,
+                    &self.typo.caption,
+                    rect_f(x + 154.0, row_y + 6.0, w - 170.0, 30.0),
+                    color_f(color),
+                );
+            }
         }
 
         card_top + card_h - y0 + 24.0

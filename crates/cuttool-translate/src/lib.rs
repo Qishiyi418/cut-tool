@@ -101,6 +101,10 @@ pub struct TranslateRequest {
     pub engine: TranslateEngine,
     pub provider_id: Option<String>,
     pub lines_for_inplace: Option<Vec<String>>,
+    /// When `true`, skips SQLite cache lookup and storage so connection tests always hit live engines.
+    pub bypass_cache: bool,
+    /// Optional unsaved cloud provider override (tests live edited fields in Settings).
+    pub override_provider: Option<cuttool_common::settings::TranslateProviderConfig>,
 }
 
 /// Completed translation response including latency, cache status, and optional aligned lines.
@@ -262,44 +266,50 @@ impl TranslateService {
                 (model_id, None)
             }
             TranslateEngine::CloudStream => {
-                let chosen_id = req
-                    .provider_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| settings.active_provider_id.trim());
-                let provider = settings.provider_by_id(chosen_id).ok_or_else(|| {
-                    TranslateError::InvalidConfig(format!(
-                        "translation provider '{chosen_id}' not found in settings"
-                    ))
-                })?;
-                (provider.id.clone(), Some(provider.clone()))
+                if let Some(ref overridden) = req.override_provider {
+                    (overridden.id.clone(), Some(overridden.clone()))
+                } else {
+                    let chosen_id = req
+                        .provider_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| settings.active_provider_id.trim());
+                    let provider = settings.provider_by_id(chosen_id).ok_or_else(|| {
+                        TranslateError::InvalidConfig(format!(
+                            "translation provider '{chosen_id}' not found in settings"
+                        ))
+                    })?;
+                    (provider.id.clone(), Some(provider.clone()))
+                }
             }
         };
 
         let cache_key =
             compute_cache_key(req.engine, &provider_id, from, to, &req.text, inplace_slice);
 
-        if let Some(cache) = &self.cache {
-            match cache.get(&cache_key) {
-                Ok(Some(hit)) => {
-                    let latency_ms = started.elapsed().as_millis() as u64;
-                    debug!(
-                        provider = %hit.provider,
-                        latency_ms,
-                        "translation cache hit"
-                    );
-                    return Ok(TranslateOutput {
-                        translated: hit.translated,
-                        lines: hit.lines,
-                        provider: hit.provider,
-                        cached: true,
-                        latency_ms,
-                    });
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    warn!(error = %err, "translation cache lookup error; bypassing cache");
+        if !req.bypass_cache {
+            if let Some(cache) = &self.cache {
+                match cache.get(&cache_key) {
+                    Ok(Some(hit)) => {
+                        let latency_ms = started.elapsed().as_millis() as u64;
+                        debug!(
+                            provider = %hit.provider,
+                            latency_ms,
+                            "translation cache hit"
+                        );
+                        return Ok(TranslateOutput {
+                            translated: hit.translated,
+                            lines: hit.lines,
+                            provider: hit.provider,
+                            cached: true,
+                            latency_ms,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        warn!(error = %err, "translation cache lookup error; bypassing cache");
+                    }
                 }
             }
         }
@@ -333,15 +343,17 @@ impl TranslateService {
             }
         };
 
-        if let Some(cache) = &self.cache {
-            if !result.translated.trim().is_empty() {
-                if let Err(err) = cache.put(
-                    &cache_key,
-                    &result.translated,
-                    result.lines.as_deref(),
-                    &provider_id,
-                ) {
-                    warn!(error = %err, "failed to store translation in SQLite cache");
+        if !req.bypass_cache {
+            if let Some(cache) = &self.cache {
+                if !result.translated.trim().is_empty() {
+                    if let Err(err) = cache.put(
+                        &cache_key,
+                        &result.translated,
+                        result.lines.as_deref(),
+                        &provider_id,
+                    ) {
+                        warn!(error = %err, "failed to store translation in SQLite cache");
+                    }
                 }
             }
         }

@@ -92,6 +92,8 @@ mod tests {
             engine: TranslateEngine::CloudStream,
             provider_id: Some("qwen-mt".to_string()),
             lines_for_inplace: None,
+            bypass_cache: false,
+            override_provider: None,
         };
         let ev1 = AiEvent::TranslateDelta {
             delta: "你好".to_string(),

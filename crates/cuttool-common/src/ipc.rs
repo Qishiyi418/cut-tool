@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::models::ModelInstallState;
-use crate::settings::{OcrMode, OpenAiCompatibleConfig, TranslateEngine};
+use crate::settings::{OcrMode, OpenAiCompatibleConfig, TranslateEngine, TranslateProviderConfig};
 
 /// Named pipe hosted by the on-demand `cuttool-ai.exe` worker.
 pub const AI_PIPE_NAME: &str = r"\\.\pipe\cuttool-ai-v3";
@@ -170,6 +170,12 @@ pub enum AiRequest {
         provider_id: Option<String>,
         #[serde(default)]
         lines_for_inplace: Option<Vec<String>>,
+        /// When `true`, skips both SQLite cache read and write (used by Settings connection test).
+        #[serde(default)]
+        bypass_cache: bool,
+        /// Optional unsaved provider config override (used to test edited Settings before saving).
+        #[serde(default)]
+        override_provider: Option<TranslateProviderConfig>,
     },
     ModelStatus,
     DownloadModel {
@@ -538,6 +544,8 @@ mod tests {
                 engine: TranslateEngine::CloudStream,
                 provider_id: Some("qwen-mt".to_string()),
                 lines_for_inplace: Some(vec!["Hello".to_string(), "world".to_string()]),
+                bypass_cache: false,
+                override_provider: None,
             },
             AiRequest::ModelStatus,
             AiRequest::DownloadModel {

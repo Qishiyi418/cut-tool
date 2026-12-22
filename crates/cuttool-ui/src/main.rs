@@ -555,6 +555,8 @@ impl UiHostState {
                     engine: settings.default_translate_engine,
                     provider_id,
                     lines_for_inplace: None,
+                    bypass_cache: false,
+                    override_provider: None,
                 };
                 let mut translated = String::new();
                 if let Err(err) = ai_client::send_request_sync(&tr_req, |ev| {
@@ -754,6 +756,8 @@ impl UiHostState {
                     engine,
                     provider_id,
                     lines_for_inplace,
+                    bypass_cache: false,
+                    override_provider: None,
                 };
                 ai_client::send_request_async(req, move |ev| handle.push_ai_event(ev));
             }
@@ -861,11 +865,14 @@ impl UiHostState {
             SettingsWindowAction::TestTranslation { draft } => {
                 if let Some(ref handle) = self.settings_win {
                     let h = handle.clone();
-                    let provider_id =
+                    let (provider_id, override_provider) =
                         if draft.default_translate_engine == TranslateEngine::CloudStream {
-                            Some(draft.active_provider_id.clone())
+                            (
+                                Some(draft.active_provider_id.clone()),
+                                draft.active_provider().cloned(),
+                            )
                         } else {
-                            None
+                            (None, None)
                         };
                     let req = AiRequest::TranslateStream {
                         text: "Hello, CutTool!".to_string(),
@@ -874,19 +881,19 @@ impl UiHostState {
                         engine: draft.default_translate_engine,
                         provider_id,
                         lines_for_inplace: None,
+                        bypass_cache: true,
+                        override_provider,
                     };
                     ai_client::send_request_async(req, move |ev| match ev {
                         AiEvent::TranslateDone {
                             translated,
                             latency_ms,
-                            cached,
                             ..
                         } => {
-                            let tag = if cached { "缓存" } else { "实时" };
                             h.push_test_feedback(TranslationTestFeedback {
                                 success: true,
                                 message: format!(
-                                    "连接成功 · {latency_ms}ms ({tag}): {}",
+                                    "连接成功 · {latency_ms}ms (实时): {}",
                                     translated.trim()
                                 ),
                             });

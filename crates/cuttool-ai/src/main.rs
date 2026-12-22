@@ -414,6 +414,8 @@ where
             engine,
             provider_id,
             lines_for_inplace,
+            bypass_cache,
+            override_provider,
         } => {
             let _guard = state.begin_request(false);
             let settings = SettingsStore::new().load_or_default();
@@ -428,6 +430,8 @@ where
                 engine,
                 provider_id,
                 lines_for_inplace,
+                bypass_cache,
+                override_provider,
             };
 
             let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<AiEvent>();
