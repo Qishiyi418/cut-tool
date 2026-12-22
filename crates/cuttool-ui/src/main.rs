@@ -23,9 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use cuttool_capture::{
-    copy_image_to_clipboard_sync, copy_text_to_clipboard, quick_save_image, run_capture_overlay,
-    save_image_as_dialog, spawn_pin_window, CaptureAction, CaptureOutcome, CapturedImage,
-    PinAction, PinHandle, ScreenRect,
+    copy_image_to_clipboard_with_format, copy_text_to_clipboard, quick_save_image,
+    run_capture_overlay, save_image_as_dialog, spawn_pin_window, CaptureAction, CaptureOutcome,
+    CapturedImage, ImageFormat, PinAction, PinHandle, ScreenRect,
 };
 use cuttool_common::ipc::{
     error_codes, AiEvent, AiRequest, ImagePayload, TrayCommand, UiCommand, UiResponse,
@@ -448,7 +448,12 @@ impl UiHostState {
                     Ok(Some(saved)) => {
                         tracing::info!("saved screenshot via dialog to {}", saved.display());
                         if self.settings.auto_copy_on_save {
-                            self.copy_image_tracked(image);
+                            let saved_fmt = saved
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(ImageFormat::from_str_lossy)
+                                .unwrap_or(self.settings.image_format);
+                            self.copy_image_tracked_with_format(image, saved_fmt);
                         }
                     }
                     Ok(None) => {}
@@ -470,10 +475,14 @@ impl UiHostState {
     /// Runs multi-format clipboard copy off the UI thread while keeping `active_count > 0`
     /// so `cuttool-ui.exe` never exits before clipboard data is safely committed.
     fn copy_image_tracked(&self, image: CapturedImage) {
+        self.copy_image_tracked_with_format(image, self.settings.image_format);
+    }
+
+    fn copy_image_tracked_with_format(&self, image: CapturedImage, format: ImageFormat) {
         self.inc_active();
         let disp = self.dispatcher.clone();
         thread::spawn(move || {
-            if let Err(err) = copy_image_to_clipboard_sync(&image) {
+            if let Err(err) = copy_image_to_clipboard_with_format(&image, format) {
                 tracing::error!("clipboard image copy failed: {err}");
             }
             disp.post(HostEvent::BackgroundTaskFinished);
@@ -563,7 +572,7 @@ impl UiHostState {
                         }
                     }
                     TranslateAutoCopyMode::OriginalImage => {
-                        let _ = copy_image_to_clipboard_sync(&image);
+                        let _ = copy_image_to_clipboard_with_format(&image, settings.image_format);
                     }
                     TranslateAutoCopyMode::None => {}
                 }

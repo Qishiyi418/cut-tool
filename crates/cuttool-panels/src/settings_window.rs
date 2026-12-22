@@ -954,12 +954,22 @@ impl SettingsState {
     }
 
     fn save_settings(&mut self) {
+        self.persist_draft_now(true);
+    }
+
+    /// Persists the current draft immediately to disk and broadcasts `SettingsSaved`.
+    /// Called both on explicit "保存设置" click and automatically when toggling discrete
+    /// options (like PNG/JPG format) so changes take effect immediately even if the user
+    /// closes the Settings window without clicking Save.
+    fn persist_draft_now(&mut self, show_toast: bool) {
         self.sync_edits_to_draft();
         self.draft.normalize();
         match SettingsStore::new().save(&self.draft) {
             Ok(()) => {
                 (self.on_action)(SettingsWindowAction::SettingsSaved(self.draft.clone()));
-                self.show_toast("已保存并生效", colors::STATUS_SUCCESS);
+                if show_toast {
+                    self.show_toast("已保存并生效", colors::STATUS_SUCCESS);
+                }
             }
             Err(e) => {
                 self.show_toast(format!("保存失败: {e}"), colors::STATUS_DANGER);
@@ -1058,14 +1068,21 @@ impl SettingsState {
                     let _ = SetFocus(Some(self.hwnd));
                 }
             }
-            SettingsHit::ToggleAutoLaunch => self.draft.auto_launch = !self.draft.auto_launch,
-            SettingsHit::ToggleShowTray => self.draft.show_tray = !self.draft.show_tray,
+            SettingsHit::ToggleAutoLaunch => {
+                self.draft.auto_launch = !self.draft.auto_launch;
+                self.persist_draft_now(false);
+            }
+            SettingsHit::ToggleShowTray => {
+                self.draft.show_tray = !self.draft.show_tray;
+                self.persist_draft_now(false);
+            }
             SettingsHit::BrowseSaveDir => {
                 let current = get_edit_text(self.edits.save_dir);
                 if let Some(dir) = browse_folder_dialog(self.hwnd, &current) {
                     let s = dir.to_string_lossy().into_owned();
                     self.draft.save_dir = s.clone();
                     set_edit_text(self.edits.save_dir, &s);
+                    self.persist_draft_now(false);
                 }
             }
             SettingsHit::ImageFormatSeg(i) => {
@@ -1074,12 +1091,15 @@ impl SettingsState {
                 } else {
                     ImageFormat::Jpg
                 };
+                self.persist_draft_now(false);
             }
             SettingsHit::ToggleShowTranslateWin => {
                 self.draft.show_translate_window = !self.draft.show_translate_window;
+                self.persist_draft_now(false);
             }
             SettingsHit::ToggleOcrAutoCopy => {
                 self.draft.ocr_auto_copy = !self.draft.ocr_auto_copy;
+                self.persist_draft_now(false);
             }
             SettingsHit::TranslateAutoCopySeg(i) => {
                 self.draft.translate_auto_copy_mode = match i {
@@ -1087,9 +1107,11 @@ impl SettingsState {
                     1 => TranslateAutoCopyMode::OriginalImage,
                     _ => TranslateAutoCopyMode::None,
                 };
+                self.persist_draft_now(false);
             }
             SettingsHit::ToggleAutoCopyOnSave => {
                 self.draft.auto_copy_on_save = !self.draft.auto_copy_on_save;
+                self.persist_draft_now(false);
             }
             SettingsHit::IdleTtlSeg(i) => {
                 self.draft.ai_idle_ttl_secs = match i {
@@ -1097,6 +1119,7 @@ impl SettingsState {
                     1 => 45,
                     _ => 120,
                 };
+                self.persist_draft_now(false);
             }
 
             // OCR tab
@@ -1106,9 +1129,11 @@ impl SettingsState {
                     1 => OcrMode::ServerGpu,
                     _ => OcrMode::WinRtFallback,
                 };
+                self.persist_draft_now(false);
             }
             SettingsHit::ToggleVlmEnabled => {
                 self.draft.vlm_escalation.enabled = !self.draft.vlm_escalation.enabled;
+                self.persist_draft_now(false);
             }
             SettingsHit::ToggleVlmKeyReveal => {
                 self.vlm_key_revealed = !self.vlm_key_revealed;
@@ -1121,6 +1146,7 @@ impl SettingsState {
                     _ => ProxyMode::Custom(get_edit_text(self.edits.vlm_proxy).trim().to_string()),
                 };
                 self.layout_child_edits();
+                self.persist_draft_now(false);
             }
 
             // Translation tab
@@ -1130,11 +1156,13 @@ impl SettingsState {
                 } else {
                     TranslateEngine::LocalGpu
                 };
+                self.persist_draft_now(false);
             }
             SettingsHit::LangPairPill(i) => {
                 if let Some(&(from, to)) = QUICK_LANG_PAIRS.get(i) {
                     self.draft.translate_from = from.to_string();
                     self.draft.translate_to = to.to_string();
+                    self.persist_draft_now(false);
                 }
             }
             SettingsHit::ProviderPill(i) => {

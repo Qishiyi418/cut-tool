@@ -16,8 +16,8 @@ use std::mem::size_of;
 use std::sync::{Arc, Mutex, Once};
 
 use cuttool_capture::{
-    copy_image_to_clipboard_async, copy_text_to_clipboard, quick_save_image, CapturedImage,
-    ScreenRect,
+    copy_image_to_clipboard_async_with_format, copy_text_to_clipboard, quick_save_image,
+    CapturedImage, ScreenRect,
 };
 use cuttool_common::ipc::{error_codes, AiEvent, OcrLine, OcrResult};
 use cuttool_common::models::{
@@ -883,7 +883,10 @@ impl ResultCardState {
                         }
                     }
                     TranslateAutoCopyMode::OriginalImage => {
-                        copy_image_to_clipboard_async(self.original_image.clone());
+                        copy_image_to_clipboard_async_with_format(
+                            self.original_image.clone(),
+                            self.settings.image_format,
+                        );
                         self.show_toast("已自动复制原图", colors::STATUS_SUCCESS);
                     }
                     TranslateAutoCopyMode::None => {}
@@ -1195,7 +1198,7 @@ impl ResultCardState {
                         .translated_image
                         .clone()
                         .unwrap_or_else(|| self.original_image.clone());
-                    copy_image_to_clipboard_async(img);
+                    copy_image_to_clipboard_async_with_format(img, self.settings.image_format);
                     self.show_toast("已复制译图", colors::STATUS_SUCCESS);
                 }
                 (CardViewTab::BilingualText, ResultCardMode::Ocr) => {

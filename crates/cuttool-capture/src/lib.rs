@@ -14,7 +14,8 @@ pub mod types;
 pub use cuttool_common::settings::ImageFormat;
 
 pub use clipboard::{
-    copy_image_to_clipboard_async, copy_image_to_clipboard_sync, copy_text_to_clipboard,
+    copy_image_to_clipboard_async, copy_image_to_clipboard_async_with_format,
+    copy_image_to_clipboard_sync, copy_image_to_clipboard_with_format, copy_text_to_clipboard,
     quick_save_image, save_image_as_dialog,
 };
 pub use overlay::run_capture_overlay;

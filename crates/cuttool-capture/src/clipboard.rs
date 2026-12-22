@@ -55,19 +55,38 @@ const DEFAULT_JPEG_QUALITY: u8 = 92;
 
 static CLIPBOARD_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Synchronously publishes `image` to the Windows clipboard in 4 formats:
-/// registered `"PNG"`, 24-bpp `CF_DIB`, `CF_BITMAP`, and `CF_HDROP`.
+/// Synchronously publishes `image` to the Windows clipboard in 4 formats using `ImageFormat::Png`.
 pub fn copy_image_to_clipboard_sync(image: &CapturedImage) -> Result<(), CaptureError> {
-    let png_bytes = image.to_png_bytes()?;
-    let dib_bytes = build_24bpp_dib_bytes(image)?;
-    let temp_png_path = persist_clipboard_png(&png_bytes)?;
+    copy_image_to_clipboard_with_format(image, ImageFormat::Png)
+}
 
-    // Launch non-blocking background pruning of clipboard temp PNGs older than 7 days.
+/// Synchronously publishes `image` to the Windows clipboard honoring `format` (`Png` or `Jpg`):
+/// - Registered `"PNG"` (for `Png`) or `"JFIF"` (for `Jpg`)
+/// - 24-bpp `CF_DIB` (composited onto white)
+/// - `CF_BITMAP`
+/// - `CF_HDROP` pointing to a persisted `.png` or `.jpg` file in `data\temp\Clipboard\`.
+pub fn copy_image_to_clipboard_with_format(
+    image: &CapturedImage,
+    format: ImageFormat,
+) -> Result<(), CaptureError> {
+    let encoded_bytes = match format {
+        ImageFormat::Png => image.to_png_bytes()?,
+        ImageFormat::Jpg => image.to_jpeg_bytes(DEFAULT_JPEG_QUALITY)?,
+    };
+    let dib_bytes = build_24bpp_dib_bytes(image)?;
+    let temp_file_path = persist_clipboard_image(&encoded_bytes, format)?;
+
+    // Launch non-blocking background pruning of clipboard temp files older than 7 days.
     spawn_clipboard_temp_cleanup();
 
     let hbitmap = create_hbitmap_from_24bpp_dib(&dib_bytes)?;
-    let drop_bytes = build_hdrop_bytes(&temp_png_path);
-    let png_format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    let drop_bytes = build_hdrop_bytes(&temp_file_path);
+    let custom_format = unsafe {
+        match format {
+            ImageFormat::Png => RegisterClipboardFormatW(w!("PNG")),
+            ImageFormat::Jpg => RegisterClipboardFormatW(w!("JFIF")),
+        }
+    };
 
     let _guard = open_clipboard_with_retry()?;
 
@@ -81,10 +100,10 @@ pub fn copy_image_to_clipboard_sync(image: &CapturedImage) -> Result<(), Capture
 
         let mut published_any = false;
 
-        // 1. Custom registered "PNG" format.
-        if png_format != 0 {
-            if let Ok(hmem) = alloc_global_bytes(&png_bytes) {
-                if SetClipboardData(png_format, Some(HANDLE(hmem.0))).is_ok() {
+        // 1. Custom registered "PNG" or "JFIF" format matching user's chosen format.
+        if custom_format != 0 {
+            if let Ok(hmem) = alloc_global_bytes(&encoded_bytes) {
+                if SetClipboardData(custom_format, Some(HANDLE(hmem.0))).is_ok() {
                     published_any = true;
                 } else {
                     let _ = GlobalFree(Some(hmem));
@@ -108,7 +127,7 @@ pub fn copy_image_to_clipboard_sync(image: &CapturedImage) -> Result<(), Capture
             let _ = DeleteObject(HGDIOBJ(hbitmap.0));
         }
 
-        // 4. CF_HDROP pointing to the persisted temp PNG.
+        // 4. CF_HDROP pointing to the persisted temp .png or .jpg file.
         if let Ok(hmem) = alloc_global_bytes(&drop_bytes) {
             if SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(hmem.0))).is_ok() {
                 published_any = true;
@@ -127,16 +146,21 @@ pub fn copy_image_to_clipboard_sync(image: &CapturedImage) -> Result<(), Capture
     Ok(())
 }
 
-/// Asynchronously copies `image` to the Windows clipboard on a detached worker
-/// thread so the UI thread never blocks on PNG encoding or clipboard locks.
+/// Asynchronously copies `image` to the Windows clipboard as PNG on a detached worker thread.
 pub fn copy_image_to_clipboard_async(image: CapturedImage) {
+    copy_image_to_clipboard_async_with_format(image, ImageFormat::Png);
+}
+
+/// Asynchronously copies `image` to the Windows clipboard honoring `format` (`Png` or `Jpg`)
+/// on a detached worker thread so the UI thread never blocks.
+pub fn copy_image_to_clipboard_async_with_format(image: CapturedImage, format: ImageFormat) {
     let _ = std::thread::Builder::new()
         .name("cuttool-clipboard".to_string())
         .spawn(move || {
-            if let Err(err) = copy_image_to_clipboard_sync(&image) {
-                warn!(error = %err, "async image clipboard copy failed");
+            if let Err(err) = copy_image_to_clipboard_with_format(&image, format) {
+                warn!(error = %err, ?format, "async image clipboard copy failed");
             } else {
-                debug!("async multi-format image clipboard copy completed");
+                debug!(?format, "async multi-format image clipboard copy completed");
             }
         });
 }
@@ -201,16 +225,15 @@ pub fn save_image_as_dialog(
     let _ = paths::ensure_dir(&save_dir);
 
     let default_ext_str = settings.image_format.extension();
-    let default_filename = format!(
-        "{}.{}",
-        Local::now().format("截图_%Y%m%d_%H%M%S"),
-        default_ext_str
-    );
+    // Omit extension from initial SetFileName and use single-extension filter specs
+    // so Windows IFileSaveDialog cleanly auto-swaps `.png` <-> `.jpg` when the user
+    // switches the "Save as type" dropdown.
+    let default_filename = Local::now().format("截图_%Y%m%d_%H%M%S").to_string();
 
     let png_name = to_wide_null("PNG 图像 (*.png)");
     let png_spec = to_wide_null("*.png");
-    let jpg_name = to_wide_null("JPEG 图像 (*.jpg;*.jpeg)");
-    let jpg_spec = to_wide_null("*.jpg;*.jpeg");
+    let jpg_name = to_wide_null("JPEG 图像 (*.jpg)");
+    let jpg_spec = to_wide_null("*.jpg");
 
     let filters = [
         COMDLG_FILTERSPEC {
@@ -277,26 +300,44 @@ pub fn save_image_as_dialog(
         return Ok(None);
     }
 
-    let format = match chosen_path
+    let (final_path, format) = resolve_save_as_target(chosen_path, chosen_filter_idx);
+
+    paths::ensure_parent_dir(&final_path)?;
+    write_image_with_format(image, &final_path, format)?;
+    Ok(Some(final_path))
+}
+
+/// Resolves the final Save-As destination path and encoding format from the
+/// user-chosen path and selected `IFileSaveDialog` filter index (`1 = PNG`, `2 = JPEG`).
+pub(crate) fn resolve_save_as_target(
+    mut chosen_path: PathBuf,
+    chosen_filter_idx: u32,
+) -> (PathBuf, ImageFormat) {
+    let ext_lower = chosen_path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("jpg") | Some("jpeg") => ImageFormat::Jpg,
-        Some("png") => ImageFormat::Png,
-        _ => {
-            if chosen_filter_idx == 2 {
-                ImageFormat::Jpg
-            } else {
-                ImageFormat::Png
-            }
-        }
-    };
+        .map(|s| s.to_ascii_lowercase());
 
-    paths::ensure_parent_dir(&chosen_path)?;
-    write_image_with_format(image, &chosen_path, format)?;
-    Ok(Some(chosen_path))
+    match (ext_lower.as_deref(), chosen_filter_idx) {
+        (Some("jpg") | Some("jpeg"), _) => (chosen_path, ImageFormat::Jpg),
+        (Some("png"), 2) => {
+            // User explicitly selected the JPEG filter dropdown even though an existing
+            // `.png` suffix remained in the filename box; honor the JPEG filter cleanly.
+            chosen_path.set_extension("jpg");
+            (chosen_path, ImageFormat::Jpg)
+        }
+        (Some("png"), _) => (chosen_path, ImageFormat::Png),
+        (_, 2) => {
+            chosen_path.set_extension("jpg");
+            (chosen_path, ImageFormat::Jpg)
+        }
+        _ => {
+            if ext_lower.is_none() {
+                chosen_path.set_extension("png");
+            }
+            (chosen_path, ImageFormat::Png)
+        }
+    }
 }
 
 fn resolve_save_dir(settings: &AppSettings) -> PathBuf {
@@ -468,7 +509,7 @@ fn build_hdrop_bytes(path: &Path) -> Vec<u8> {
     out
 }
 
-fn persist_clipboard_png(png_bytes: &[u8]) -> Result<PathBuf, CaptureError> {
+fn persist_clipboard_image(bytes: &[u8], format: ImageFormat) -> Result<PathBuf, CaptureError> {
     let dir = paths::clipboard_temp_dir();
     paths::ensure_dir(&dir)?;
 
@@ -477,8 +518,9 @@ fn persist_clipboard_png(png_bytes: &[u8]) -> Result<PathBuf, CaptureError> {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let seq = CLIPBOARD_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("cuttool_{ts_ms}_{seq}.png"));
-    fs::write(&path, png_bytes)?;
+    let ext = format.extension();
+    let path = dir.join(format!("cuttool_{ts_ms}_{seq}.{ext}"));
+    fs::write(&path, bytes)?;
     Ok(path)
 }
 
@@ -629,5 +671,24 @@ mod tests {
         let hdr_len = size_of::<DROPFILES>();
         assert!(bytes.len() > hdr_len + 4);
         assert_eq!(&bytes[bytes.len() - 4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn resolve_save_as_target_honors_jpeg_filter_and_explicit_extensions() {
+        let (p1, f1) = resolve_save_as_target(PathBuf::from(r"D:\shots\a"), 2);
+        assert_eq!(p1, PathBuf::from(r"D:\shots\a.jpg"));
+        assert_eq!(f1, ImageFormat::Jpg);
+
+        let (p2, f2) = resolve_save_as_target(PathBuf::from(r"D:\shots\a.png"), 2);
+        assert_eq!(p2, PathBuf::from(r"D:\shots\a.jpg"));
+        assert_eq!(f2, ImageFormat::Jpg);
+
+        let (p3, f3) = resolve_save_as_target(PathBuf::from(r"D:\shots\a.jpeg"), 1);
+        assert_eq!(p3, PathBuf::from(r"D:\shots\a.jpeg"));
+        assert_eq!(f3, ImageFormat::Jpg);
+
+        let (p4, f4) = resolve_save_as_target(PathBuf::from(r"D:\shots\a"), 1);
+        assert_eq!(p4, PathBuf::from(r"D:\shots\a.png"));
+        assert_eq!(f4, ImageFormat::Png);
     }
 }
